@@ -162,63 +162,47 @@ function recalculate() {
   els.summaryBreakdown.textContent = parts.join(" · ");
 }
 
-async function scanLotUrl() {
-  const url = els.lotUrlInput.value.trim();
-  if (!url) return;
+function scanLotUrl() {
+  const rawUrl = els.lotUrlInput.value.trim();
+  if (!rawUrl) return;
 
-  els.scanLotBtn.disabled = true;
-  els.scanLotBtn.textContent = "Сканування...";
   els.scanStatus.hidden = false;
-  els.scanStatus.textContent = "Аналізуємо лот та локацію доставки...";
 
   try {
-    const resp = await fetch("/api/scan-lot", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url }),
-    });
-    const data = await resp.json();
-    if (!resp.ok) {
-      throw new Error(data.detail || "Помилка сканування посилання");
+    const parsed = new URL(rawUrl);
+    const parts = parsed.pathname.split("/").filter(Boolean);
+    const lotMatch = rawUrl.match(/(\d{7,10})/);
+    const lotNum = lotMatch ? lotMatch[1] : "";
+
+    const slugPart = parts.find((p) => !/^\d+$/.test(p) && !["lot", "vehicledetail"].includes(p.toLowerCase())) || "";
+    const cleanTitle = slugPart.replace(/-/g, " ").toUpperCase();
+
+    const yearMatch = cleanTitle.match(/\b(199\d|20\d{2})\b/);
+    if (yearMatch) {
+      els.yearInput.value = yearMatch[1];
     }
 
-    els.lotTitleDisplay.textContent = data.title || "Авто з аукціону";
-    if (data.vin) els.vinInput.value = data.vin;
-    if (data.year) els.yearInput.value = data.year;
-    if (data.engine) els.engineSelect.value = data.engine;
-    if (data.volume) els.volumeInput.value = data.volume;
+    const titleText = cleanTitle || (lotNum ? `Лот #${lotNum}` : "Лот з аукціону");
+    els.lotTitleDisplay.textContent = titleText;
 
-    if (data.state && STATE_BASE_DELIVERY[data.state] !== undefined) {
-      els.stateSelect.value = data.state;
-      manualDelivery = false;
-    } else if (data.delivery_klaipeda) {
-      manualDelivery = true;
-      els.deliveryKlaipedaInput.value = data.delivery_klaipeda;
-    }
-
-    if (data.bid && data.bid > 0) {
-      els.bidInput.value = data.bid;
-      manualAuctionFee = false;
-      manualCustoms = false;
-    }
-
-    if (data.image_url) {
-      els.lotPhotoImg.src = data.image_url;
-      els.lotPhotoImg.hidden = false;
-      els.lotPhotoPlaceholder.hidden = true;
-    }
-
-    if (String(data.title || "").toUpperCase().includes("SANTA FE")) {
+    if (titleText.includes("SANTA FE")) {
       els.extraSurchargeInput.value = 200;
     }
 
-    els.scanStatus.textContent = data.message || "Готово.";
+    const stateMatch = rawUrl.match(/(?:^|[-_/])(NJ|NY|PA|GA|FL|NC|TX|OH|IL|CA|AZ|CO|WA|ON|QC|BC)(?:[-_/]|$)/i);
+    if (stateMatch) {
+      const code = stateMatch[1].toUpperCase();
+      if (STATE_BASE_DELIVERY[code] !== undefined) {
+        els.stateSelect.value = code;
+        manualDelivery = false;
+      }
+    }
+
+    els.scanStatus.textContent =
+      "Посилання розібрано. На GitHub Pages прямий запит до аукціону заблоковано — оберіть штат локації та введіть ставку.";
     recalculate();
-  } catch (err) {
-    els.scanStatus.textContent = err.message || "Не вдалося просканувати посилання.";
-  } finally {
-    els.scanLotBtn.disabled = false;
-    els.scanLotBtn.textContent = "Сканувати лот";
+  } catch {
+    els.scanStatus.textContent = "Перевірте формат посилання на лот.";
   }
 }
 
