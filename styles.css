@@ -35,9 +35,8 @@ body {
   padding: 0 18px;
 }
 
-/* Шапка */
 .topbar {
-  background: rgba(255, 255, 255, 0.9);
+  background: rgba(255, 255, 255, 0.92);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--border);
   position: sticky;
@@ -93,7 +92,6 @@ body {
   color: #ffffff;
   font-weight: 800;
   font-size: 16px;
-  letter-spacing: 0.5px;
 }
 
 .brand__text {
@@ -172,7 +170,6 @@ body {
   background: #1e293b;
 }
 
-/* Основний контейнер */
 .page {
   padding: 22px 18px 56px;
 }
@@ -216,7 +213,6 @@ body {
   font-size: 14px;
   font-family: inherit;
   color: var(--text-main);
-  transition: border-color 0.15s ease, background 0.15s ease;
 }
 
 .scan-bar__input:focus {
@@ -249,20 +245,6 @@ body {
   font-size: 14px;
   font-family: inherit;
   cursor: pointer;
-  transition: transform 0.12s ease, box-shadow 0.15s ease;
-}
-
-.btn-scan:hover {
-  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.2);
-}
-
-.btn-scan:active {
-  transform: translateY(1px);
-}
-
-.btn-scan:disabled {
-  opacity: 0.65;
-  cursor: wait;
 }
 
 .scan-status {
@@ -276,7 +258,6 @@ body {
   border: 1px solid var(--border);
 }
 
-/* Червона плашка калькулятора */
 .calc-banner {
   background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%);
   color: #ffffff;
@@ -287,7 +268,6 @@ body {
   justify-content: space-between;
   font-weight: 700;
   font-size: 16px;
-  letter-spacing: -0.01em;
   box-shadow: 0 8px 20px rgba(220, 38, 38, 0.22);
   margin-bottom: 20px;
 }
@@ -303,7 +283,6 @@ body {
   padding: 3px 9px;
   border-radius: 999px;
   font-size: 12px;
-  font-weight: 700;
 }
 
 .calc-banner__hint {
@@ -315,10 +294,8 @@ body {
   align-items: center;
   justify-content: center;
   font-size: 13px;
-  cursor: help;
 }
 
-/* Сітка */
 .calc-grid {
   display: grid;
   grid-template-columns: 360px 1fr;
@@ -340,7 +317,6 @@ body {
   box-shadow: var(--shadow-md);
 }
 
-/* Картка умов зліва */
 .alert-card__header {
   display: flex;
   align-items: center;
@@ -359,10 +335,8 @@ body {
 
 .alert-card__title {
   margin: 0;
-  color: var(--text-main);
   font-size: 16px;
   font-weight: 700;
-  letter-spacing: -0.01em;
 }
 
 .alert-list {
@@ -396,12 +370,6 @@ body {
   color: #14532d;
 }
 
-.alert-item__icon {
-  font-size: 15px;
-  line-height: 1.3;
-}
-
-/* Картка авто зліва */
 .lot-photo-box {
   height: 190px;
   border-radius: 12px;
@@ -441,7 +409,6 @@ body {
   font-size: 15px;
   line-height: 1.35;
   margin-bottom: 12px;
-  color: var(--text-main);
 }
 
 .lot-meta__row {
@@ -482,7 +449,6 @@ body {
   margin: 0;
 }
 
-/* Права форма */
 .form-card {
   display: flex;
   flex-direction: column;
@@ -500,8 +466,6 @@ body {
   margin: 0;
   font-size: 15px;
   font-weight: 700;
-  color: var(--text-main);
-  letter-spacing: -0.01em;
 }
 
 .section-tag {
@@ -516,7 +480,6 @@ body {
 .divider {
   height: 1px;
   background: var(--border);
-  margin: 2px 0;
 }
 
 .vin-bar {
@@ -532,7 +495,6 @@ body {
   padding: 10px 13px;
   font-weight: 700;
   font-size: 12px;
-  letter-spacing: 0.05em;
 }
 
 .input--vin {
@@ -567,7 +529,6 @@ body {
 .field small {
   font-size: 11.5px;
   color: var(--text-muted);
-  line-height: 1.35;
 }
 
 .text-danger {
@@ -586,7 +547,6 @@ body {
   font-variant-numeric: tabular-nums;
   color: var(--text-main);
   background: #ffffff;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .input:focus {
@@ -601,7 +561,6 @@ body {
   border-color: #f59e0b;
 }
 
-/* Кнопки габаритів */
 .body-grid {
   display: grid;
   grid-template-columns: repeat(5, 1fr);
@@ -619,12 +578,6 @@ body {
   gap: 4px;
   cursor: pointer;
   font-family: inherit;
-  transition: all 0.15s ease;
-}
-
-.body-btn:hover {
-  background: #ffffff;
-  border-color: #94a3b8;
 }
 
 .body-btn.is-active {
@@ -646,11 +599,6 @@ body {
   color: var(--text-muted);
 }
 
-.body-btn.is-active .body-btn__sub {
-  color: var(--accent-dark);
-}
-
-/* Картка страхування 450$ */
 .insurance-card {
   display: flex;
   align-items: flex-start;
@@ -667,7 +615,6 @@ body {
   width: 17px;
   height: 17px;
   accent-color: #16a34a;
-  cursor: pointer;
 }
 
 .insurance-card__body {
@@ -687,7 +634,6 @@ body {
   color: #166534;
 }
 
-/* Підсумок */
 .summary-footer {
   margin-top: 6px;
   padding: 18px;
@@ -725,7 +671,6 @@ body {
 .total-box__value {
   font-size: 34px;
   font-weight: 800;
-  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
   color: #ffffff;
 }
@@ -762,25 +707,9 @@ body {
 }
 
 @media print {
-  body {
-    background: #ffffff;
-  }
-
   .topbar,
   .scan-card,
   .scan-status {
     display: none !important;
-  }
-
-  .summary-footer {
-    background: #f1f5f9 !important;
-    color: #0f172a !important;
-    border: 1px solid #cbd5e1;
-  }
-
-  .summary-breakdown,
-  .total-box__label,
-  .total-box__value {
-    color: #0f172a !important;
   }
 }
