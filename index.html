@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
   <header class="topbar">
@@ -15,7 +15,7 @@
       <a href="#" class="brand" aria-label="AutoShine Import">
         <span class="brand__avatar">
           <img
-            src="/static/assets/logo.png"
+            src="./assets/logo.png"
             alt="Логотип"
             class="brand__logo"
             onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';"
@@ -37,7 +37,6 @@
   </header>
 
   <main id="calc-app" class="container page">
-    <!-- Пошук / сканування лоту -->
     <section class="scan-card">
       <div class="scan-bar">
         <div class="scan-bar__input-wrap">
@@ -67,7 +66,6 @@
     </div>
 
     <div class="calc-grid">
-      <!-- Ліва колонка -->
       <aside class="left-col">
         <div class="card alert-card">
           <div class="alert-card__header">
@@ -149,7 +147,6 @@
         </div>
       </aside>
 
-      <!-- Права колонка -->
       <section class="card form-card">
         <div class="section-head">
           <h3 class="section-title">Параметри лоту та ставки</h3>
@@ -341,6 +338,6 @@
     </div>
   </main>
 
-  <script src="/static/app.js"></script>
+  <script src="./app.js"></script>
 </body>
 </html>
