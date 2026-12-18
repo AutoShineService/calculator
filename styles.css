@@ -370,6 +370,16 @@ body {
   color: #14532d;
 }
 
+.insurance-link {
+  color: #14532d;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.insurance-link:hover {
+  color: #166534;
+}
+
 .lot-photo-box {
   height: 190px;
   border-radius: 12px;
@@ -607,7 +617,6 @@ body {
   border-radius: 12px;
   border: 1px solid #bbf7d0;
   background: #f0fdf4;
-  cursor: pointer;
 }
 
 .insurance-card input[type="checkbox"] {
@@ -615,6 +624,7 @@ body {
   width: 17px;
   height: 17px;
   accent-color: #16a34a;
+  cursor: pointer;
 }
 
 .insurance-card__body {
