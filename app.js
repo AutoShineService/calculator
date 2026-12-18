@@ -1,5 +1,10 @@
 const MANDATORY_INSURANCE_AMOUNT = 450;
 
+// Если сайт и server.py на одном домене (локально) — оставь "/api/scan-lot"
+// Если сайт на GitHub Pages — впиши URL своего server.py на Render:
+// const SCAN_API_URL = "https://твой-сервис.onrender.com/api/scan-lot";
+const SCAN_API_URL = "/api/scan-lot";
+
 const STATE_BASE_DELIVERY = {
   "": 1650,
   NJ: 1450, NY: 1480, PA: 1520, GA: 1520, FL: 1540,
@@ -162,12 +167,57 @@ function recalculate() {
   els.summaryBreakdown.textContent = parts.join(" · ");
 }
 
-function scanLotUrl() {
+async function scanLotUrl() {
   const rawUrl = els.lotUrlInput.value.trim();
   if (!rawUrl) return;
 
   els.scanStatus.hidden = false;
+  els.scanStatus.textContent = "Сканування лоту...";
 
+  try {
+    const resp = await fetch(SCAN_API_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: rawUrl }),
+    });
+
+    if (resp.ok) {
+      const data = await resp.json();
+
+      if (data.title) els.lotTitleDisplay.textContent = data.title;
+      if (data.vin) els.vinInput.value = data.vin;
+      if (data.year) els.yearInput.value = data.year;
+      if (data.bid) {
+        els.bidInput.value = data.bid;
+        manualAuctionFee = false;
+        manualCustoms = false;
+      }
+      if (data.engine) els.engineSelect.value = data.engine;
+      if (data.volume) els.volumeInput.value = data.volume;
+      if (data.state && STATE_BASE_DELIVERY[data.state] !== undefined) {
+        els.stateSelect.value = data.state;
+        manualDelivery = false;
+      }
+
+      if (data.image_url) {
+        els.lotPhotoImg.src = data.image_url;
+        els.lotPhotoImg.hidden = false;
+        els.lotPhotoPlaceholder.hidden = true;
+      }
+
+      if ((data.title || "").toUpperCase().includes("SANTA FE")) {
+        els.extraSurchargeInput.value = 200;
+      }
+
+      els.scanStatus.textContent = data.message || "Дані лоту оновлено.";
+      recalculate();
+      return;
+    }
+  } catch {
+    // fallback к разбору URL ниже, если бэкенд не запущен
+  }
+
+  // Fallback (разбор самой ссылки)
   try {
     const parsed = new URL(rawUrl);
     const parts = parsed.pathname.split("/").filter(Boolean);
@@ -179,7 +229,6 @@ function scanLotUrl() {
       parts.find((p) => !/^\d+$/.test(p) && !ignored.has(p.toLowerCase())) ||
       parts[parts.length - 1] ||
       "";
-
     const cleanTitle = slugPart
       .replace(/\.html?$/i, "")
       .replace(/[-_]+/g, " ")
@@ -188,9 +237,7 @@ function scanLotUrl() {
       .toUpperCase();
 
     const yearMatch = cleanTitle.match(/\b(199\d|20\d{2})\b/);
-    if (yearMatch) {
-      els.yearInput.value = yearMatch[1];
-    }
+    if (yearMatch) els.yearInput.value = yearMatch[1];
 
     const titleText = cleanTitle || (lotNum ? `Лот #${lotNum}` : "Лот з аукціону");
     els.lotTitleDisplay.textContent = titleText;
@@ -208,8 +255,7 @@ function scanLotUrl() {
       }
     }
 
-    els.scanStatus.textContent =
-      "Дані з посилання підставлено. Перевірте штат локації та введіть ставку вручну.";
+    els.scanStatus.textContent = "Бекенд /api/scan-lot недоступний — підставлено тільки дані з посилання.";
     recalculate();
   } catch {
     els.scanStatus.textContent = "Перевірте формат посилання на лот.";
