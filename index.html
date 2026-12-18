@@ -15,7 +15,7 @@
       <a href="#" class="brand" aria-label="AutoShine Import">
         <span class="brand__avatar">
           <img
-            src="./logo.png"
+            src="./logo.png?v=2"
             alt="Логотип"
             class="brand__logo"
             onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';"
@@ -45,7 +45,7 @@
             type="url"
             id="lotUrlInput"
             class="scan-bar__input"
-            placeholder="Вставте посилання на лот Copart або IAAI (напр. https://www.copart.com/lot/40166173)"
+            placeholder="Вставте посилання на лот Copart, IAAI або каталог (напр. https://www.copart.com/lot/40166173)"
           />
           <button type="button" id="clearUrlBtn" class="scan-bar__clear" title="Очистити">✕</button>
         </div>
@@ -98,7 +98,14 @@
             <div class="alert-item alert-item--shield">
               <span class="alert-item__icon">🛡️</span>
               <div>
-                <strong>Обов'язкове страхування — 450 $:</strong> покриває ремонт можливих пошкоджень під час транспортування.
+                <a
+                  href="https://docs.google.com/document/d/1U7Gs45f3PjxyypzSE4bmNS-8deBTQGb9E_2DmrSbTyo/edit?tab=t.0"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="insurance-link"
+                >
+                  <strong>Обов'язкове страхування — 450 $ ↗</strong>
+                </a>: покриває ремонт можливих пошкоджень під час транспортування.
               </div>
             </div>
           </div>
@@ -252,13 +259,18 @@
           </div>
         </div>
 
-        <label class="insurance-card">
+        <div class="insurance-card">
           <input type="checkbox" id="mandatoryInsuranceCheck" checked />
           <div class="insurance-card__body">
-            <span class="insurance-card__title">Обов'язкове страхування — 450 $</span>
+            <a
+              href="https://docs.google.com/document/d/1U7Gs45f3PjxyypzSE4bmNS-8deBTQGb9E_2DmrSbTyo/edit?tab=t.0"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="insurance-card__title insurance-link"
+            >Обов'язкове страхування — 450 $ (відкрити умови ↗)</a>
             <span class="insurance-card__desc">Ремонт пошкоджень при доставці виконується за рахунок цього страхування</span>
           </div>
-        </label>
+        </div>
 
         <div class="divider"></div>
 
