@@ -6,6 +6,7 @@ from urllib.parse import urlparse
 import httpx
 from bs4 import BeautifulSoup
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -14,23 +15,24 @@ BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 
 app = FastAPI(title="Auto Import Calculator")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
-# Тарифи доставки суша + море до Klaipėda ($) по штатах США та провінціях Канади
-# (при потребі підкоригуйте під ваш прайс логіста)
 STATE_DELIVERY_RATES: dict[str, int] = {
-    # Східне узбережжя (найближче до портів NJ/NY, GA, FL)
     "NJ": 1450, "NY": 1480, "PA": 1520, "CT": 1500, "MA": 1540,
     "MD": 1500, "DE": 1490, "VA": 1530, "NC": 1560, "SC": 1550,
     "GA": 1520, "FL": 1540, "OH": 1620, "MI": 1660, "IN": 1650,
     "IL": 1680, "WI": 1720, "MN": 1780, "TN": 1630, "KY": 1630,
     "AL": 1600, "MS": 1640, "LA": 1650, "TX": 1620, "OK": 1720,
     "AR": 1690, "MO": 1720, "IA": 1750, "KS": 1780, "NE": 1820,
-    # Центр та Захід (далі від портів або через Лос-Анджелес/Сіетл)
     "CO": 1880, "UT": 1920, "AZ": 1820, "NV": 1800, "CA": 1760,
     "OR": 1890, "WA": 1880, "ID": 1950, "MT": 2050, "WY": 2000,
     "NM": 1860, "ND": 1980, "SD": 1940, "AK": 2650, "HI": 2550,
-    # Канада
     "ON": 1750, "QC": 1780, "BC": 2050, "AB": 2020, "MB": 1920, "NS": 1850,
 }
 
@@ -47,14 +49,24 @@ def _extract_lot_info_from_url(url: str) -> dict[str, Any]:
     path = parsed.path
 
     auction = "Copart" if "copart" in host else ("IAAI" if "iaai" in host else "Auction")
-    lot_match = re.search(r"/lot/(\d+)", path) or re.search(r"/VehicleDetail/(\d+)", path, re.I) or re.search(r"(\d{7,10})", path)
+    lot_match = (
+        re.search(r"/lot/(\d+)", path)
+        or re.search(r"/VehicleDetail/(\d+)", path, re.I)
+        or re.search(r"(\d{7,10})", path)
+    )
     lot_number = lot_match.group(1) if lot_match else ""
 
-    slug_parts = [p for p in path.split("/") if p and not p.isdigit() and p.lower() not in {"lot", "vehicledetail"}]
+    slug_parts = [
+        p
+        for p in path.split("/")
+        if p and not p.isdigit() and p.lower() not in {"lot", "vehicledetail", "catalog"}
+    ]
     title_guess = ""
     year_guess = None
     if slug_parts:
-        raw_slug = slug_parts[-1].replace("-", " ").strip()
+        raw_slug = re.sub(r"\.html?$", "", slug_parts[-1], flags=re.I)
+        raw_slug = raw_slug.replace("-", " ").strip()
+        raw_slug = re.sub(r"\s+\d{4,10}$", "", raw_slug).strip()
         y_m = re.search(r"\b(19\d{2}|20\d{2})\b", raw_slug)
         if y_m:
             year_guess = int(y_m.group(1))
@@ -73,7 +85,11 @@ def _parse_html_metadata(html: str, base_info: dict[str, Any]) -> dict[str, Any]
     text = soup.get_text(" ", strip=True)
 
     title_tag = soup.find("meta", property="og:title") or soup.find("title")
-    raw_title = (title_tag.get("content") if title_tag and title_tag.has_attr("content") else (title_tag.text if title_tag else "")) or ""
+    raw_title = (
+        title_tag.get("content")
+        if title_tag and title_tag.has_attr("content")
+        else (title_tag.text if title_tag else "")
+    ) or ""
     raw_title = re.sub(r"\s*\|\s*(Copart|IAAI).*$", "", raw_title, flags=re.I).strip()
 
     year = base_info.get("year")
@@ -93,7 +109,6 @@ def _parse_html_metadata(html: str, base_info: dict[str, Any]) -> dict[str, Any]
     elif re.search(r"\bdiesel\b", text, re.I):
         engine = "diesel"
 
-    # Пошук коду штату/провінції у локації (напр., "TX - HOUSTON" або "HOUSTON, TX")
     state = ""
     loc_m = re.search(r"\b([A-Z]{2})\s*-\s*[A-Z]{3,}", text) or re.search(r",\s*([A-Z]{2})\b", text)
     if loc_m and loc_m.group(1) in STATE_DELIVERY_RATES:
