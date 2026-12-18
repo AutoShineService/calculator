@@ -174,8 +174,18 @@ function scanLotUrl() {
     const lotMatch = rawUrl.match(/(\d{7,10})/);
     const lotNum = lotMatch ? lotMatch[1] : "";
 
-    const slugPart = parts.find((p) => !/^\d+$/.test(p) && !["lot", "vehicledetail"].includes(p.toLowerCase())) || "";
-    const cleanTitle = slugPart.replace(/-/g, " ").toUpperCase();
+    const ignored = new Set(["lot", "vehicledetail", "catalog", "cars", "auto"]);
+    const slugPart =
+      parts.find((p) => !/^\d+$/.test(p) && !ignored.has(p.toLowerCase())) ||
+      parts[parts.length - 1] ||
+      "";
+
+    const cleanTitle = slugPart
+      .replace(/\.html?$/i, "")
+      .replace(/[-_]+/g, " ")
+      .replace(/\s+\d{4,10}$/, "")
+      .trim()
+      .toUpperCase();
 
     const yearMatch = cleanTitle.match(/\b(199\d|20\d{2})\b/);
     if (yearMatch) {
@@ -199,7 +209,7 @@ function scanLotUrl() {
     }
 
     els.scanStatus.textContent =
-      "Посилання розібрано. На GitHub Pages прямий запит до аукціону заблоковано — оберіть штат локації та введіть ставку.";
+      "Дані з посилання підставлено. Перевірте штат локації та введіть ставку вручну.";
     recalculate();
   } catch {
     els.scanStatus.textContent = "Перевірте формат посилання на лот.";
