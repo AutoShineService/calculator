@@ -49,6 +49,7 @@ def _extract_lot_info_from_url(url: str) -> dict[str, Any]:
     path = parsed.path
 
     auction = "Copart" if "copart" in host else ("IAAI" if "iaai" in host else "Auction")
+    domain = "copart.ca" if "copart.ca" in host else "copart.com"
     lot_match = (
         re.search(r"/lot/(\d+)", path)
         or re.search(r"/VehicleDetail/(\d+)", path, re.I)
@@ -74,69 +75,97 @@ def _extract_lot_info_from_url(url: str) -> dict[str, Any]:
 
     return {
         "auction": auction,
+        "domain": domain,
         "lot_number": lot_number,
         "title": title_guess,
         "year": year_guess,
     }
 
 
-def _parse_html_metadata(html: str, base_info: dict[str, Any]) -> dict[str, Any]:
-    soup = BeautifulSoup(html, "html.parser")
-    text = soup.get_text(" ", strip=True)
-
-    title_tag = soup.find("meta", property="og:title") or soup.find("title")
-    raw_title = (
-        title_tag.get("content")
-        if title_tag and title_tag.has_attr("content")
-        else (title_tag.text if title_tag else "")
-    ) or ""
-    raw_title = re.sub(r"\s*\|\s*(Copart|IAAI).*$", "", raw_title, flags=re.I).strip()
-
-    year = base_info.get("year")
-    ym = re.search(r"\b(20\d{2}|199\d)\b", raw_title or text[:2000])
-    if ym:
-        year = int(ym.group(1))
-
-    vin_m = re.search(r"\b([A-HJ-NPR-Z0-9]{17})\b", text)
-    vin = vin_m.group(1) if vin_m else ""
-
-    vol_m = re.search(r"\b(\d\.\d)\s*L\b", text, re.I)
-    volume = float(vol_m.group(1)) if vol_m else 2.0
-
-    engine = "gasoline"
-    if re.search(r"\belectric\b|\bev\b", text, re.I):
-        engine = "electric"
-    elif re.search(r"\bdiesel\b", text, re.I):
-        engine = "diesel"
-
-    state = ""
-    loc_m = re.search(r"\b([A-Z]{2})\s*-\s*[A-Z]{3,}", text) or re.search(r",\s*([A-Z]{2})\b", text)
-    if loc_m and loc_m.group(1) in STATE_DELIVERY_RATES:
-        state = loc_m.group(1)
-
-    bid_m = re.search(r"(?:Current Bid|Bid|Price)\D{0,15}\$\s*([\d,]+)", text, re.I)
-    bid = int(bid_m.group(1).replace(",", "")) if bid_m else 0
-
-    img_tag = soup.find("meta", property="og:image")
-    image_url = img_tag.get("content", "") if img_tag else ""
-
-    region = "CA" if state in CANADA_PROVINCES else "US"
-    delivery_klaipeda = STATE_DELIVERY_RATES.get(state, 1780 if region == "CA" else 1650)
-
-    return {
-        "auction": base_info.get("auction", "Copart"),
-        "lot_number": base_info.get("lot_number", ""),
-        "title": raw_title or base_info.get("title") or "Авто з аукціону",
-        "year": year or 2021,
-        "vin": vin,
-        "engine": engine,
-        "volume": volume,
-        "state": state,
-        "region": region,
-        "delivery_klaipeda": delivery_klaipeda,
-        "bid": bid,
-        "image_url": image_url,
+async def _fetch_copart_json(client: httpx.AsyncClient, lot_id: str, domain: str) -> dict[str, Any] | None:
+    if not lot_id:
+        return None
+    api_url = f"https://www.{domain}/public/data/lotdetails/solr/{lot_id}"
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        ),
+        "Accept": "application/json, text/plain, */*",
+        "Referer": f"https://www.{domain}/lot/{lot_id}",
+        "Accept-Language": "en-US,en;q=0.9",
     }
+    try:
+        resp = await client.get(api_url, headers=headers)
+        if resp.status_code != 200:
+            return None
+        payload = resp.json()
+        data = (payload.get("data") or {}).get("lotDetails")
+        if not data:
+            return None
+
+        # Собираем объем двигателя
+        eng_str = str(data.get("egn") or data.get("engn") or "")
+        vol_m = re.search(r"(\d\.\d)", eng_str)
+        volume = float(vol_m.group(1)) if vol_m else 2.0
+
+        # Тип топлива
+        ft = str(data.get("ft") or "").upper()
+        if "ELECTRIC" in ft or "EV" in ft:
+            engine = "electric"
+        elif "DIESEL" in ft:
+            engine = "diesel"
+        else:
+            engine = "gasoline"
+
+        # Штат / локация
+        state = str(data.get("yn") or "").split("-")[0].strip().upper()
+        if len(state) != 2 or state not in STATE_DELIVERY_RATES:
+            state = str(data.get("lcy") or "").upper()
+            if state not in STATE_DELIVERY_RATES:
+                state = ""
+
+        # Фото
+        images: list[str] = []
+        tims = data.get("tims") or ""
+        if tims:
+            images.append(tims)
+
+        # Попытка вытащить остальные фото из списка изображений, если есть
+        for key in ("images", "lotImages"):
+            arr = data.get(key)
+            if isinstance(arr, list):
+                for item in arr:
+                    if isinstance(item, dict):
+                        u = item.get("url") or item.get("link") or ""
+                        if u and u not in images:
+                            images.append(u)
+                    elif isinstance(item, str) and item not in images:
+                        images.append(item)
+
+        region = "CA" if state in CANADA_PROVINCES or domain == "copart.ca" else "US"
+        delivery = STATE_DELIVERY_RATES.get(state, 1780 if region == "CA" else 1650)
+
+        return {
+            "auction": "Copart",
+            "lot_number": str(data.get("ln") or lot_id),
+            "title": str(data.get("ld") or "").strip(),
+            "year": int(data.get("lcy") or 2021) if str(data.get("lcy") or "").isdigit() else 2021,
+            "vin": str(data.get("fv") or data.get("vin") or "").strip(),
+            "engine": engine,
+            "volume": volume,
+            "state": state,
+            "region": region,
+            "delivery_klaipeda": delivery,
+            "bid": int(float(data.get("hb") or data.get("la") or 0)),
+            "sale_status": str(data.get("ess") or data.get("ts") or ""),
+            "doc_type": str(data.get("tgd") or data.get("ts") or ""),
+            "seller": str(data.get("scn") or ""),
+            "image_url": images[0] if images else "",
+            "images": images[:6],
+        }
+    except Exception:
+        return None
 
 
 @app.get("/")
@@ -151,15 +180,6 @@ async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Вставте коректне посилання на лот (http/https)")
 
     base_info = _extract_lot_info_from_url(url)
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-        ),
-        "Accept-Language": "en-US,en;q=0.9",
-    }
-
-    parsed_ok = False
     result: dict[str, Any] = {
         "auction": base_info["auction"],
         "lot_number": base_info["lot_number"],
@@ -173,22 +193,20 @@ async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
         "delivery_klaipeda": 1650,
         "bid": 0,
         "image_url": "",
+        "images": [],
+        "parsed_ok": False,
     }
 
-    try:
-        async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
-            resp = await client.get(url, headers=headers)
-            if resp.status_code == 200 and len(resp.text) > 1500:
-                meta = _parse_html_metadata(resp.text, base_info)
-                result.update({k: v for k, v in meta.items() if v not in ("", None)})
-                parsed_ok = bool(meta.get("vin") or meta.get("state") or meta.get("bid"))
-    except Exception:
-        parsed_ok = False
+    async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+        if base_info["auction"] == "Copart" and base_info["lot_number"]:
+            copart_data = await _fetch_copart_json(client, base_info["lot_number"], base_info["domain"])
+            if copart_data:
+                result.update({k: v for k, v in copart_data.items() if v not in ("", None, [])})
+                result["parsed_ok"] = bool(copart_data.get("vin") or copart_data.get("bid") or copart_data.get("image_url"))
 
-    result["parsed_ok"] = parsed_ok
     result["message"] = (
         "Дані лоту підтягнуто автоматично."
-        if parsed_ok
-        else "Аукціон обмежив автопарсинг — перевірте штат локації та ставку вручну."
+        if result["parsed_ok"]
+        else "Аукціон обмежив автопарсинг з цього IP — перевірте штат локації та ставку вручну."
     )
     return result
