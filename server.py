@@ -173,6 +173,42 @@ def _best_image_url(raw_url: str) -> str:
     return re.sub(r"(_ful|_thb|_mid|_sm|_xs)\.(jpg|jpeg|png|webp)(\?.*)?$", r"_hd.\2\3", u, flags=re.I)
 
 
+def _collect_images_from_payload(payload: Any) -> list[str]:
+    found: list[str] = []
+
+    def add(u: Any) -> None:
+        if not isinstance(u, str):
+            return
+        s = u.strip()
+        if not s.startswith(("http://", "https://")):
+            return
+        best = _best_image_url(s)
+        if best and best not in found:
+            found.append(best)
+        if s not in found:
+            found.append(s)
+
+    def walk(node: Any) -> None:
+        if isinstance(node, str):
+            add(node)
+        elif isinstance(node, list):
+            for item in node:
+                if isinstance(item, dict):
+                    add(item.get("url") or item.get("link") or item.get("fullUrl") or item.get("imageUrl"))
+                else:
+                    walk(item)
+        elif isinstance(node, dict):
+            for k in ("HIGH_RESOLUTION_IMAGE", "FULL_IMAGE", "LOT_IMAGES", "IMAGES", "THUMBNAIL_IMAGE"):
+                if k in node:
+                    walk(node[k])
+            for k, v in node.items():
+                if k not in ("HIGH_RESOLUTION_IMAGE", "FULL_IMAGE", "LOT_IMAGES", "IMAGES", "THUMBNAIL_IMAGE"):
+                    walk(v)
+
+    walk(payload)
+    return found
+
+
 async def _fetch_copart(client: httpx.AsyncClient, lot_id: str, domain: str) -> tuple[dict[str, Any] | None, str]:
     referer = f"https://www.{domain}/lot/{lot_id}"
     try:
@@ -193,28 +229,17 @@ async def _fetch_copart(client: httpx.AsyncClient, lot_id: str, domain: str) -> 
     region_code = "CAN" if domain.endswith(".ca") else "USA"
     images: list[str] = []
     try:
-        img_resp = await _get(client, f"https://www.{domain}/public/data/lotdetails/solr/lotImages/{lot_id}/{region_code}", referer, timeout=12.0)
+        img_resp = await _get(client, f"https://www.{domain}/public/data/lotdetails/solr/lotImages/{lot_id}/{region_code}", referer, timeout=14.0)
         if img_resp.status_code == 200:
             lists = ((img_resp.json().get("data") or {}).get("imagesList")) or {}
-            for key in ("HIGH_RESOLUTION_IMAGE", "FULL_IMAGE", "THUMBNAIL_IMAGE"):
-                for item in lists.get(key) or []:
-                    u = (item or {}).get("url") or (item or {}).get("link")
-                    best = _best_image_url(u)
-                    if best and best not in images:
-                        images.append(best)
-                    if u and str(u).strip() not in images:
-                        images.append(str(u).strip())
-                if images:
-                    break
+            images = _collect_images_from_payload(lists)
     except (httpx.HTTPError, ValueError):
         pass
-    if not images and lot.get("tims"):
-        best = _best_image_url(lot["tims"])
-        if best:
-            images.append(best)
-        images.append(str(lot["tims"]).strip())
 
-    return {"lot": lot, "images": images}, ""
+    if not images:
+        images = _collect_images_from_payload(lot)
+
+    return {"lot": lot, "images": images[:12]}, ""
 
 
 def _normalize_copart(raw: dict[str, Any], lot_id: str, domain: str) -> dict[str, Any]:
