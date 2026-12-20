@@ -18,7 +18,7 @@
             src="./logo.png?v=2"
             alt="Логотип"
             class="brand__logo"
-            onerror="this.hidden=true; this.nextElementSibling.style.display='flex';"
+            onerror="this.remove(); this.nextElementSibling.style.display='flex';"
           />
           <span class="brand__fallback">AS</span>
         </span>
@@ -114,7 +114,6 @@
         <div class="card lot-card">
           <div class="lot-gallery" id="lotGallery">
             <div class="lot-photo-box" id="lotPhotoBox">
-              <img id="lotPhotoImg" alt="Фото лоту" referrerpolicy="no-referrer" hidden />
               <div id="lotPhotoPlaceholder" class="lot-photo-empty">
                 <span class="lot-photo-empty__icon">🚘</span>
                 <span>Фото лоту з'явиться після сканування</span>
