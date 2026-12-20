@@ -33,6 +33,11 @@ US_STATES = set(
 CA_PROVINCES = set("ON QC BC AB MB NS SK NB NL PE".split())
 KNOWN_STATES = US_STATES | CA_PROVINCES
 
+BAD_URL_PATTERNS = re.compile(
+    r"(logo|icon|sprite|avatar|banner|badge|watermark|placeholder|blank|spacer|whe|wheel|report|autocheck|carfax|favicon)",
+    re.I,
+)
+
 app = FastAPI(title="AutoShine Import API")
 app.add_middleware(
     CORSMiddleware,
@@ -166,47 +171,42 @@ def _fuel_to_engine(ft: str) -> str:
     return "gasoline"
 
 
+def _is_valid_vehicle_photo(u: str) -> bool:
+    if not u.startswith(("http://", "https://")):
+        return False
+    parsed = urlparse(u)
+    path_lower = f"{parsed.netloc}{parsed.path}".lower()
+    if BAD_URL_PATTERNS.search(path_lower):
+        return False
+    if re.search(r"\.(svg|gif|ico)(\?|$)", path_lower):
+        return False
+    return True
+
+
 def _best_image_url(raw_url: str) -> str:
     u = str(raw_url or "").strip()
-    if not u:
+    if not _is_valid_vehicle_photo(u):
         return ""
     return re.sub(r"(_ful|_thb|_mid|_sm|_xs)\.(jpg|jpeg|png|webp)(\?.*)?$", r"_hd.\2\3", u, flags=re.I)
 
 
-def _collect_images_from_payload(payload: Any) -> list[str]:
-    found: list[str] = []
-
-    def add(u: Any) -> None:
-        if not isinstance(u, str):
-            return
-        s = u.strip()
-        if not s.startswith(("http://", "https://")):
-            return
-        best = _best_image_url(s)
-        if best and best not in found:
-            found.append(best)
-        if s not in found:
-            found.append(s)
-
-    def walk(node: Any) -> None:
-        if isinstance(node, str):
-            add(node)
-        elif isinstance(node, list):
-            for item in node:
-                if isinstance(item, dict):
-                    add(item.get("url") or item.get("link") or item.get("fullUrl") or item.get("imageUrl"))
-                else:
-                    walk(item)
-        elif isinstance(node, dict):
-            for k in ("HIGH_RESOLUTION_IMAGE", "FULL_IMAGE", "LOT_IMAGES", "IMAGES", "THUMBNAIL_IMAGE"):
-                if k in node:
-                    walk(node[k])
-            for k, v in node.items():
-                if k not in ("HIGH_RESOLUTION_IMAGE", "FULL_IMAGE", "LOT_IMAGES", "IMAGES", "THUMBNAIL_IMAGE"):
-                    walk(v)
-
-    walk(payload)
-    return found
+def _extract_image_list(lists: dict[str, Any]) -> list[str]:
+    ordered: list[str] = []
+    for key in ("HIGH_RESOLUTION_IMAGE", "FULL_IMAGE", "THUMBNAIL_IMAGE"):
+        for item in lists.get(key) or []:
+            raw = ""
+            if isinstance(item, dict):
+                raw = str(item.get("url") or item.get("link") or item.get("fullUrl") or item.get("imageUrl") or "").strip()
+            elif isinstance(item, str):
+                raw = item.strip()
+            best = _best_image_url(raw)
+            if best and best not in ordered:
+                ordered.append(best)
+            elif raw and _is_valid_vehicle_photo(raw) and raw not in ordered:
+                ordered.append(raw)
+        if ordered:
+            break
+    return ordered
 
 
 async def _fetch_copart(client: httpx.AsyncClient, lot_id: str, domain: str) -> tuple[dict[str, Any] | None, str]:
@@ -232,12 +232,18 @@ async def _fetch_copart(client: httpx.AsyncClient, lot_id: str, domain: str) -> 
         img_resp = await _get(client, f"https://www.{domain}/public/data/lotdetails/solr/lotImages/{lot_id}/{region_code}", referer, timeout=14.0)
         if img_resp.status_code == 200:
             lists = ((img_resp.json().get("data") or {}).get("imagesList")) or {}
-            images = _collect_images_from_payload(lists)
+            if isinstance(lists, dict):
+                images = _extract_image_list(lists)
     except (httpx.HTTPError, ValueError):
         pass
 
-    if not images:
-        images = _collect_images_from_payload(lot)
+    if not images and isinstance(lot, dict):
+        fallback_raw = str(lot.get("tims") or lot.get("tmi") or "").strip()
+        best = _best_image_url(fallback_raw)
+        if best:
+            images.append(best)
+        elif fallback_raw and _is_valid_vehicle_photo(fallback_raw):
+            images.append(fallback_raw)
 
     return {"lot": lot, "images": images[:12]}, ""
 
@@ -338,7 +344,8 @@ async def _fetch_iaai(client: httpx.AsyncClient, url: str) -> tuple[dict[str, An
         return None, "blocked"
     year = _deep_find(data, "Year")
     og_img = soup.find("meta", property="og:image")
-    images = [og_img["content"]] if og_img and og_img.get("content") else []
+    raw_og = str(og_img["content"]).strip() if og_img and og_img.get("content") else ""
+    images = [_best_image_url(raw_og) or raw_og] if _is_valid_vehicle_photo(raw_og) else []
     make, model = str(_deep_find(data, "Make") or ""), str(_deep_find(data, "Model") or "")
     return {
         "auction": "IAAI",
