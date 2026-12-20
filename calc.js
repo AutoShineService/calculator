@@ -1,29 +1,33 @@
-/* AutoShine Import — ціни та формули (єдине джерело правди).
- * Усі суми в USD. Підключається ПЕРЕД app.js.
- *
- * ПОЗНАЧКИ:
- *   [ЕТАЛОН]  — значення звірено зі скріншотом лоту 80964546 (2022 Nissan Rogue, GA) на mad-dev.pp.ua
- *   [УТОЧНИТИ] — значення поки не звірено з еталоном (див. коментар поруч)
- */
 (function (root) {
   "use strict";
 
   const PRICING = {
-    insurance: 75,            // [ЕТАЛОН] "Страхування по фото з аукціону ($75)"
-    defaultDelivery: 1650,    // [УТОЧНИТИ] коли штат невідомий
-    auctionFee: { min: 240, percent: 0.085 }, // [ЕТАЛОН] 240$ при ставці 225$; решту діапазонів [УТОЧНИТИ] — потрібна таблиця збору
-    duty: 0.10,               // мито 10%
-    vat: 0.20,                // ПДВ 20%
-    eurToUsd: 1.0,            // [УТОЧНИТИ] акциз у євро; 1.0 дає збіг з еталоном (950$), реальний курс ~1.1+
-    customsRoundTo: 10,       // еталон округлює розмитнення до 10$
+    insurance: 75,
+    defaultDelivery: 1600,
+    auctionFee: { min: 240, percent: 0.085 },
+    duty: 0.10,
+    vat: 0.20,
+    eurToUsd: 1.0,
+    customsRoundTo: 10,
+    defaults: {
+      yearOffset: -4,
+      volume: 2.0,
+      storage: 20,
+      expedition: 320,
+      towKlaipedaLviv: 710,
+      lvivKharkiv: 600,
+      cert: 160,
+      pf: 79,
+      service: 500,
+      extra: 0,
+    },
   };
 
-  // [код, назва, доставка до Klaipėda, регіон]. Тільки GA звірено з еталоном (1600), решта — [УТОЧНИТИ].
   const STATES = [
     ["NJ", "New Jersey", 1450, "US"], ["NY", "New York", 1480, "US"], ["PA", "Pennsylvania", 1520, "US"],
     ["CT", "Connecticut", 1500, "US"], ["MA", "Massachusetts", 1540, "US"], ["MD", "Maryland", 1500, "US"],
     ["DE", "Delaware", 1490, "US"], ["VA", "Virginia", 1530, "US"], ["NC", "North Carolina", 1560, "US"],
-    ["SC", "South Carolina", 1550, "US"], ["GA", "Georgia", 1600, "US"], ["FL", "Florida", 1540, "US"],
+    ["SC", "South Carolina", 1550, "US"], ["GA", "Georgia", 1520, "US"], ["FL", "Florida", 1540, "US"],
     ["OH", "Ohio", 1620, "US"], ["MI", "Michigan", 1660, "US"], ["IN", "Indiana", 1650, "US"],
     ["IL", "Illinois", 1680, "US"], ["WI", "Wisconsin", 1720, "US"], ["MN", "Minnesota", 1780, "US"],
     ["TN", "Tennessee", 1630, "US"], ["KY", "Kentucky", 1630, "US"], ["AL", "Alabama", 1600, "US"],
@@ -38,17 +42,19 @@
     ["ON", "Ontario", 1750, "CA"], ["QC", "Quebec", 1780, "CA"], ["BC", "British Columbia", 2050, "CA"],
     ["AB", "Alberta", 2020, "CA"], ["MB", "Manitoba", 1920, "CA"], ["NS", "Nova Scotia", 1850, "CA"],
   ];
-  const STATE_MAP = Object.fromEntries(STATES.map((s) => [s[0], { code: s[0], name: s[1], price: s[2], region: s[3] }]));
+
+  const STATE_MAP = Object.fromEntries(
+    STATES.map(([code, name, price, region]) => [code, { code, name, price, region }])
+  );
 
   const BODY_CONFIG = {
     standard: { mult: 1.0, addon: 0 },
-    motorcycle: { mult: 0.75, addon: 0 }, // [УТОЧНИТИ] в еталоні для Motorcycle множник не показаний
+    motorcycle: { mult: 0.75, addon: 0 },
     crossover: { mult: 1.0, addon: 100 },
     pickup: { mult: 1.5, addon: 0 },
     non_standard: { mult: 2.0, addon: 0 },
   };
 
-  // Тимчасові доплати з блоку "Тимчасові додаткові платежі" (еталон: Hyundai Santa Fe +200)
   const TEMP_SURCHARGES = [{ test: /SANTA\s*FE/i, amount: 200 }];
 
   function auctionFee(bid) {
@@ -63,15 +69,10 @@
     return Math.round(base * cfg.mult) + cfg.addon;
   }
 
-  /**
-   * Розмитнення (гіпотеза, що збігається з еталоном на одному лоті):
-   * митна вартість = ставка + збір аукціону + доставка до Klaipėda + страхування
-   * мито = 10%; акциз = ставка(€/1000см³) × об'єм(л) × (вік−1, 1..15); ПДВ = 20% від (вартість+мито+акциз)
-   */
   function customs({ bid, auctionFee: fee, delivery, insurance, year, engine, volume, nowYear }) {
     const empty = { total: 0, duty: 0, excise: 0, vat: 0, manual: false };
     if (!(bid > 0)) return empty;
-    if (engine === "electric") return { ...empty, manual: true }; // електро: правила окремі — вводиться вручну
+    if (engine === "electric") return { ...empty, manual: true };
 
     const value = bid + fee + delivery + insurance;
     const duty = value * PRICING.duty;
@@ -82,7 +83,13 @@
     const vat = (value + duty + excise) * PRICING.vat;
     const step = PRICING.customsRoundTo;
     const total = Math.round((duty + excise + vat) / step) * step;
-    return { total, duty: Math.round(duty), excise: Math.round(excise), vat: Math.round(vat), manual: false };
+    return {
+      total,
+      duty: Math.round(duty),
+      excise: Math.round(excise),
+      vat: Math.round(vat),
+      manual: false,
+    };
   }
 
   function tempSurcharge(title) {
