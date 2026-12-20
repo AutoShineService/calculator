@@ -1,176 +1,337 @@
+"""AutoShine Import — API для сканування лотів Copart / IAAI.
+
+Запуск локально:  uvicorn server:app --reload
+Render:            див. render.yaml
+
+Змінні оточення (усі необов'язкові):
+  ALLOWED_ORIGINS   через кому, напр. https://autoshineservice.github.io (за замовчуванням *)
+  SCRAPER_API_KEY   ключ ScraperAPI — Copart/IAAI блокують IP дата-центрів (Render), без проксі
+                    автопарсинг найчастіше не працює
+  SCRAPER_PARAMS    додаткові параметри ScraperAPI (за замовчуванням: premium=true&country_code=us)
+  PROXY_URL         свій (резидентний) проксі, напр. http://user:pass@host:port
+  ENABLE_DEBUG      1 — вмикає /api/debug/copart/{lot} (показує сирі поля Copart)
+"""
+import json
+import os
 import re
+import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import httpx
 from bs4 import BeautifulSoup
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 BASE_DIR = Path(__file__).resolve().parent
-STATIC_DIR = BASE_DIR / "static"
+WEB_DIR = BASE_DIR / "static" if (BASE_DIR / "static").is_dir() else BASE_DIR
+# Віддаємо ТІЛЬКИ ці файли (щоб server.py та інше не були доступні ззовні)
+WEB_FILES = {"index.html", "app.js", "calc.js", "styles.css", "logo.png"}
 
-app = FastAPI(title="Auto Import Calculator")
+ALLOWED_ORIGINS = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()]
+SCRAPER_API_KEY = os.getenv("SCRAPER_API_KEY", "").strip()
+SCRAPER_PARAMS = os.getenv("SCRAPER_PARAMS", "premium=true&country_code=us")
+PROXY_URL = os.getenv("PROXY_URL", "").strip() or None
+ENABLE_DEBUG = os.getenv("ENABLE_DEBUG") == "1"
+
+UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+US_STATES = set(
+    "AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC".split()
+)
+CA_PROVINCES = set("ON QC BC AB MB NS SK NB NL PE".split())
+KNOWN_STATES = US_STATES | CA_PROVINCES
+
+app = FastAPI(title="AutoShine Import API")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
+    allow_origins=ALLOWED_ORIGINS,
+    allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
 )
-app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
-
-STATE_DELIVERY_RATES: dict[str, int] = {
-    "NJ": 1450, "NY": 1480, "PA": 1520, "CT": 1500, "MA": 1540,
-    "MD": 1500, "DE": 1490, "VA": 1530, "NC": 1560, "SC": 1550,
-    "GA": 1520, "FL": 1540, "OH": 1620, "MI": 1660, "IN": 1650,
-    "IL": 1680, "WI": 1720, "MN": 1780, "TN": 1630, "KY": 1630,
-    "AL": 1600, "MS": 1640, "LA": 1650, "TX": 1620, "OK": 1720,
-    "AR": 1690, "MO": 1720, "IA": 1750, "KS": 1780, "NE": 1820,
-    "CO": 1880, "UT": 1920, "AZ": 1820, "NV": 1800, "CA": 1760,
-    "OR": 1890, "WA": 1880, "ID": 1950, "MT": 2050, "WY": 2000,
-    "NM": 1860, "ND": 1980, "SD": 1940, "AK": 2650, "HI": 2550,
-    "ON": 1750, "QC": 1780, "BC": 2050, "AB": 2020, "MB": 1920, "NS": 1850,
-}
-
-CANADA_PROVINCES = {"ON", "QC", "BC", "AB", "MB", "NS", "SK", "NB", "NL", "PE"}
 
 
 class ScanRequest(BaseModel):
     url: str
 
 
+# ---------- кеш (економить кредити проксі та пом'якшує ліміти) ----------
+_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+CACHE_TTL = 600
+CACHE_MAX = 256
+
+
+def _cache_get(key: str) -> dict[str, Any] | None:
+    hit = _CACHE.get(key)
+    if hit and time.time() - hit[0] < CACHE_TTL:
+        return hit[1]
+    _CACHE.pop(key, None)
+    return None
+
+
+def _cache_put(key: str, value: dict[str, Any]) -> None:
+    if len(_CACHE) >= CACHE_MAX:
+        _CACHE.pop(min(_CACHE, key=lambda k: _CACHE[k][0]), None)
+    _CACHE[key] = (time.time(), value)
+
+
+# ---------- розбір посилання ----------
 def _extract_lot_info_from_url(url: str) -> dict[str, Any]:
     parsed = urlparse(url.strip())
     host = parsed.netloc.lower()
     path = parsed.path
 
-    auction = "Copart" if "copart" in host else ("IAAI" if "iaai" in host else "Auction")
-    domain = "copart.ca" if "copart.ca" in host else "copart.com"
-    lot_match = (
-        re.search(r"/lot/(\d+)", path)
-        or re.search(r"/VehicleDetail/(\d+)", path, re.I)
-        or re.search(r"(\d{7,10})", path)
-    )
-    lot_number = lot_match.group(1) if lot_match else ""
+    if "copart" in host:
+        auction = "Copart"
+    elif "iaai" in host:
+        auction = "IAAI"
+    else:
+        auction = "Auction"
+    domain = "copart.ca" if host.endswith("copart.ca") else "copart.com"
 
-    slug_parts = [
-        p
-        for p in path.split("/")
-        if p and not p.isdigit() and p.lower() not in {"lot", "vehicledetail", "catalog"}
-    ]
-    title_guess = ""
-    year_guess = None
-    if slug_parts:
-        raw_slug = re.sub(r"\.html?$", "", slug_parts[-1], flags=re.I)
-        raw_slug = raw_slug.replace("-", " ").strip()
-        raw_slug = re.sub(r"\s+\d{4,10}$", "", raw_slug).strip()
-        y_m = re.search(r"\b(19\d{2}|20\d{2})\b", raw_slug)
-        if y_m:
-            year_guess = int(y_m.group(1))
-        title_guess = raw_slug.upper()
+    m = re.search(r"/lot/(\d+)", path) or re.search(r"/VehicleDetail/(\d+)", path, re.I) or re.search(r"(\d{7,10})", path)
+    lot_number = m.group(1) if m else ""
 
+    ignored = {"lot", "vehicledetail", "catalog", "cars", "auto"}
+    slugs = [p for p in path.split("/") if p and not re.fullmatch(r"\d+(~\w+)?", p) and p.lower() not in ignored]
+    words = re.sub(r"\.html?$", "", slugs[-1], flags=re.I).replace("_", "-").split("-") if slugs else []
+    words = [w for w in words if w]
+
+    year = None
+    yi = next((i for i, w in enumerate(words) if re.fullmatch(r"(19|20)\d{2}", w)), -1)
+    if yi >= 0:
+        year = int(words[yi])
+
+    state = ""
+    for i in range(len(words) - 2, max(yi, 0), -1):  # останній токен-штат, після якого йде місто
+        if len(words[i]) == 2 and words[i].upper() in KNOWN_STATES:
+            state = words[i].upper()
+            break
+
+    title_words = words[yi:] if yi >= 0 else words
+    if state:
+        cut = next((i for i, w in enumerate(title_words) if w.upper() == state), -1)
+        if cut > 0:
+            title_words = title_words[:cut]
     return {
-        "auction": auction,
-        "domain": domain,
-        "lot_number": lot_number,
-        "title": title_guess,
-        "year": year_guess,
+        "auction": auction, "domain": domain, "lot_number": lot_number,
+        "title": " ".join(title_words).upper(), "year": year, "state": state,
     }
 
 
-async def _fetch_copart_json(client: httpx.AsyncClient, lot_id: str, domain: str) -> dict[str, Any] | None:
-    if not lot_id:
-        return None
-    api_url = f"https://www.{domain}/public/data/lotdetails/solr/{lot_id}"
+# ---------- мережа ----------
+def _client() -> httpx.AsyncClient:
+    kwargs: dict[str, Any] = {"timeout": httpx.Timeout(25.0, connect=10.0), "follow_redirects": True}
+    if PROXY_URL:
+        kwargs["proxy"] = PROXY_URL
+    return httpx.AsyncClient(**kwargs)
+
+
+async def _get(client: httpx.AsyncClient, url: str, referer: str) -> httpx.Response:
+    if SCRAPER_API_KEY:
+        wrapped = f"https://api.scraperapi.com/?api_key={SCRAPER_API_KEY}&url={quote(url, safe='')}&{SCRAPER_PARAMS}"
+        return await client.get(wrapped, timeout=70.0)
     headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-        ),
+        "User-Agent": UA,
         "Accept": "application/json, text/plain, */*",
-        "Referer": f"https://www.{domain}/lot/{lot_id}",
         "Accept-Language": "en-US,en;q=0.9",
+        "Referer": referer,
     }
+    return await client.get(url, headers=headers)
+
+
+def _pick(d: dict[str, Any], *keys: str) -> str:
+    for k in keys:
+        v = d.get(k)
+        if v not in (None, "", [], {}):
+            return str(v).strip()
+    return ""
+
+
+def _yes_no(v: Any) -> str:
+    if isinstance(v, bool):
+        return "YES" if v else "NO"
+    s = str(v or "").strip().upper()
+    return {"TRUE": "YES", "FALSE": "NO", "Y": "YES", "N": "NO", "1": "YES", "0": "NO"}.get(s, s)
+
+
+def _parse_volume(text: str) -> float:
+    m = re.search(r"(\d+(?:\.\d+)?)\s*L\b", text, re.I)
+    if m:
+        return float(m.group(1))
+    m = re.search(r"(\d{3,4})\s*(?:cc|cm3)", text, re.I)
+    return round(int(m.group(1)) / 1000, 1) if m else 0.0
+
+
+def _fuel_to_engine(ft: str) -> str:
+    u = ft.upper()
+    if "DIESEL" in u:
+        return "diesel"
+    if "HYBRID" in u:
+        return "gasoline"
+    if "ELECTRIC" in u or re.search(r"\bEV\b", u):
+        return "electric"
+    return "gasoline"
+
+
+# ---------- Copart ----------
+async def _fetch_copart(client: httpx.AsyncClient, lot_id: str, domain: str) -> tuple[dict[str, Any] | None, str]:
+    """Повертає (дані, причина_невдачі). причина: '' | 'blocked' | 'not_found' | 'error'."""
+    referer = f"https://www.{domain}/lot/{lot_id}"
     try:
-        resp = await client.get(api_url, headers=headers)
-        if resp.status_code != 200:
-            return None
-        payload = resp.json()
-        data = (payload.get("data") or {}).get("lotDetails")
-        if not data:
-            return None
+        resp = await _get(client, f"https://www.{domain}/public/data/lotdetails/solr/{lot_id}", referer)
+    except httpx.HTTPError:
+        return None, "error"
+    if resp.status_code in (401, 403, 429):
+        return None, "blocked"
+    if resp.status_code != 200:
+        return None, "error"
+    try:
+        lot = ((resp.json().get("data") or {}).get("lotDetails")) or None
+    except ValueError:
+        return None, "blocked"  # HTML-заглушка антибот-захисту
+    if not lot:
+        return None, "not_found"
 
-        # Собираем объем двигателя
-        eng_str = str(data.get("egn") or data.get("engn") or "")
-        vol_m = re.search(r"(\d\.\d)", eng_str)
-        volume = float(vol_m.group(1)) if vol_m else 2.0
+    region_code = "CAN" if domain.endswith(".ca") else "USA"
+    images: list[str] = []
+    try:
+        img_resp = await _get(client, f"https://www.{domain}/public/data/lotdetails/solr/lotImages/{lot_id}/{region_code}", referer)
+        if img_resp.status_code == 200:
+            lists = ((img_resp.json().get("data") or {}).get("imagesList")) or {}
+            for key in ("FULL_IMAGE", "HIGH_RESOLUTION_IMAGE", "THUMBNAIL_IMAGE"):
+                for item in lists.get(key) or []:
+                    u = (item or {}).get("url") or (item or {}).get("link")
+                    if u and u not in images:
+                        images.append(u)
+                if images:
+                    break
+    except (httpx.HTTPError, ValueError):
+        pass
+    if not images and lot.get("tims"):
+        images.append(str(lot["tims"]))
 
-        # Тип топлива
-        ft = str(data.get("ft") or "").upper()
-        if "ELECTRIC" in ft or "EV" in ft:
-            engine = "electric"
-        elif "DIESEL" in ft:
-            engine = "diesel"
-        else:
-            engine = "gasoline"
-
-        # Штат / локация
-        state = str(data.get("yn") or "").split("-")[0].strip().upper()
-        if len(state) != 2 or state not in STATE_DELIVERY_RATES:
-            state = str(data.get("lcy") or "").upper()
-            if state not in STATE_DELIVERY_RATES:
-                state = ""
-
-        # Фото
-        images: list[str] = []
-        tims = data.get("tims") or ""
-        if tims:
-            images.append(tims)
-
-        # Попытка вытащить остальные фото из списка изображений, если есть
-        for key in ("images", "lotImages"):
-            arr = data.get(key)
-            if isinstance(arr, list):
-                for item in arr:
-                    if isinstance(item, dict):
-                        u = item.get("url") or item.get("link") or ""
-                        if u and u not in images:
-                            images.append(u)
-                    elif isinstance(item, str) and item not in images:
-                        images.append(item)
-
-        region = "CA" if state in CANADA_PROVINCES or domain == "copart.ca" else "US"
-        delivery = STATE_DELIVERY_RATES.get(state, 1780 if region == "CA" else 1650)
-
-        return {
-            "auction": "Copart",
-            "lot_number": str(data.get("ln") or lot_id),
-            "title": str(data.get("ld") or "").strip(),
-            "year": int(data.get("lcy") or 2021) if str(data.get("lcy") or "").isdigit() else 2021,
-            "vin": str(data.get("fv") or data.get("vin") or "").strip(),
-            "engine": engine,
-            "volume": volume,
-            "state": state,
-            "region": region,
-            "delivery_klaipeda": delivery,
-            "bid": int(float(data.get("hb") or data.get("la") or 0)),
-            "sale_status": str(data.get("ess") or data.get("ts") or ""),
-            "doc_type": str(data.get("tgd") or data.get("ts") or ""),
-            "seller": str(data.get("scn") or ""),
-            "image_url": images[0] if images else "",
-            "images": images[:6],
-        }
-    except Exception:
-        return None
+    return {"lot": lot, "images": images}, ""
 
 
-@app.get("/")
-async def index() -> FileResponse:
-    return FileResponse(str(STATIC_DIR / "index.html"))
+def _normalize_copart(raw: dict[str, Any], lot_id: str, domain: str) -> dict[str, Any]:
+    d = raw["lot"]
+    yard = _pick(d, "yn", "syn")
+    state = yard.split("-")[0].strip().upper() if yard else ""
+    if state not in KNOWN_STATES:
+        state = ""
+
+    engine_text = _pick(d, "egn", "engn")
+    fuel_text = _pick(d, "ft")
+    year_s = _pick(d, "lcy", "y")
+    seller = _pick(d, "scn", "sn")
+    seller_type = _pick(d, "sellerType", "slt") or ("Дилер" if re.search(r"dealer", seller, re.I) else "")
+    sale_status = _pick(d, "ess", "lotStatus", "ts")
+    doc_type = _pick(d, "tgd", "td")
+    bid = 0
+    try:
+        bid = int(float(_pick(d, "hb", "bnp") or 0))
+    except ValueError:
+        pass
+
+    details = [
+        {"label": "Статус продажу", "value": sale_status},
+        {"label": "Сублот", "value": _yes_no(d.get("sublot", d.get("sbl")))},
+        {"label": "Тип документа", "value": doc_type},
+        {"label": "Продавець", "value": seller_type or seller},
+        {"label": "Пробіг", "value": " ".join(x for x in (_pick(d, "orr"), _pick(d, "ord")) if x)},
+        {"label": "Основне пошкодження", "value": _pick(d, "dd")},
+        {"label": "Додаткове пошкодження", "value": _pick(d, "sdd")},
+        {"label": "Ключі", "value": _yes_no(d.get("hk"))},
+        {"label": "Привід", "value": _pick(d, "drv")},
+        {"label": "КПП", "value": _pick(d, "tmtp")},
+        {"label": "Колір", "value": _pick(d, "clr")},
+        {"label": "Майданчик", "value": yard},
+    ]
+    return {
+        "auction": "Copart",
+        "lot_number": _pick(d, "ln") or lot_id,
+        "title": _pick(d, "ld"),
+        "year": int(year_s) if year_s.isdigit() else None,
+        "make": _pick(d, "mkn"),
+        "model": _pick(d, "lm"),
+        "vin": _pick(d, "fv", "vin"),
+        "engine": _fuel_to_engine(fuel_text) if fuel_text else "",
+        "volume": _parse_volume(engine_text),
+        "state": state,
+        "region": "CA" if domain.endswith(".ca") or state in CA_PROVINCES else "US",
+        "bid": bid,
+        "sale_status": sale_status,
+        "doc_type": doc_type,
+        "seller": seller,
+        "seller_type": seller_type,
+        "primary_damage": _pick(d, "dd"),
+        "secondary_damage": _pick(d, "sdd"),
+        "image_url": raw["images"][0] if raw["images"] else "",
+        "images": raw["images"][:12],
+        "details": [x for x in details if x["value"]],
+    }
+
+
+# ---------- IAAI (best-effort) ----------
+def _deep_find(node: Any, *names: str) -> Any:
+    wanted = {n.lower() for n in names}
+    stack = [node]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            for k, v in cur.items():
+                if k.lower() in wanted and v not in (None, "", [], {}):
+                    return v
+                stack.append(v)
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    return None
+
+
+async def _fetch_iaai(client: httpx.AsyncClient, url: str) -> tuple[dict[str, Any] | None, str]:
+    try:
+        resp = await _get(client, url, "https://www.iaai.com/")
+    except httpx.HTTPError:
+        return None, "error"
+    if resp.status_code in (401, 403, 429):
+        return None, "blocked"
+    if resp.status_code != 200:
+        return None, "error"
+    soup = BeautifulSoup(resp.text, "html.parser")
+    data: Any = {}
+    node = soup.find("script", id="ProductDetailsVM")
+    if node and node.string:
+        try:
+            data = json.loads(node.string)
+        except ValueError:
+            data = {}
+    vin = str(_deep_find(data, "VIN") or "").strip()
+    if not vin:
+        return None, "blocked"
+    year = _deep_find(data, "Year")
+    og_img = soup.find("meta", property="og:image")
+    images = [og_img["content"]] if og_img and og_img.get("content") else []
+    make, model = str(_deep_find(data, "Make") or ""), str(_deep_find(data, "Model") or "")
+    return {
+        "auction": "IAAI",
+        "title": " ".join(x for x in (str(year or ""), make, model) if x).upper(),
+        "year": int(year) if str(year).isdigit() else None,
+        "make": make, "model": model, "vin": vin,
+        "image_url": images[0] if images else "", "images": images,
+        "details": [{"label": "Пробіг", "value": str(_deep_find(data, "Odometer", "OdometerReading") or "")}],
+    }, ""
+
+
+# ---------- маршрути ----------
+@app.get("/health")
+async def health() -> dict[str, str]:
+    return {"status": "ok"}
 
 
 @app.post("/api/scan-lot")
@@ -179,34 +340,78 @@ async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
     if not url.startswith(("http://", "https://")):
         raise HTTPException(status_code=400, detail="Вставте коректне посилання на лот (http/https)")
 
-    base_info = _extract_lot_info_from_url(url)
+    base = _extract_lot_info_from_url(url)
     result: dict[str, Any] = {
-        "auction": base_info["auction"],
-        "lot_number": base_info["lot_number"],
-        "title": base_info["title"] or f"Лот #{base_info['lot_number'] or '—'}",
-        "year": base_info["year"] or 2021,
-        "vin": "",
-        "engine": "gasoline",
-        "volume": 2.0,
-        "state": "",
-        "region": "US",
-        "delivery_klaipeda": 1650,
-        "bid": 0,
-        "image_url": "",
-        "images": [],
+        "auction": base["auction"],
+        "lot_number": base["lot_number"],
+        "title": base["title"] or f"Лот #{base['lot_number'] or '—'}",
+        "year": base["year"],
+        "state": base["state"],
+        "region": "CA" if base["state"] in CA_PROVINCES else "US",
+        "vin": "", "engine": "", "volume": 0, "bid": 0,
+        "image_url": "", "images": [], "details": [],
         "parsed_ok": False,
     }
 
-    async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
-        if base_info["auction"] == "Copart" and base_info["lot_number"]:
-            copart_data = await _fetch_copart_json(client, base_info["lot_number"], base_info["domain"])
-            if copart_data:
-                result.update({k: v for k, v in copart_data.items() if v not in ("", None, [])})
-                result["parsed_ok"] = bool(copart_data.get("vin") or copart_data.get("bid") or copart_data.get("image_url"))
+    cache_key = f"{base['auction']}:{base['lot_number']}:{base['domain']}"
+    reason = "unsupported"
+    if base["lot_number"] and base["auction"] in ("Copart", "IAAI"):
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            fetched, reason = cached, ""
+        else:
+            async with _client() as client:
+                if base["auction"] == "Copart":
+                    raw, reason = await _fetch_copart(client, base["lot_number"], base["domain"])
+                    fetched = _normalize_copart(raw, base["lot_number"], base["domain"]) if raw else None
+                else:
+                    fetched, reason = await _fetch_iaai(client, url)
+            if fetched:
+                _cache_put(cache_key, fetched)
+        if fetched:
+            result.update({k: v for k, v in fetched.items() if v not in ("", None, [], 0)})
+            result["parsed_ok"] = bool(fetched.get("vin") or fetched.get("bid") or fetched.get("images"))
 
-    result["message"] = (
-        "Дані лоту підтягнуто автоматично."
-        if result["parsed_ok"]
-        else "Аукціон обмежив автопарсинг з цього IP — перевірте штат локації та ставку вручну."
-    )
+    if result["parsed_ok"]:
+        result["message"] = "Дані лоту підтягнуто автоматично."
+    else:
+        result["message"] = {
+            "blocked": "Аукціон заблокував запит з IP сервера. Підключіть проксі (SCRAPER_API_KEY або PROXY_URL) — інакше дані лоту не отримати; тимчасово введіть VIN і ставку вручну.",
+            "not_found": "Лот не знайдено або вже знято з торгів — перевірте посилання.",
+            "unsupported": "Для цього посилання автопарсинг недоступний — підставлено дані з посилання.",
+        }.get(reason, "Не вдалося отримати дані лоту — підставлено дані з посилання.")
     return result
+
+
+if ENABLE_DEBUG:
+    @app.get("/api/debug/copart/{lot_id}")
+    async def debug_copart(lot_id: str, domain: str = "copart.com") -> dict[str, Any]:
+        """Сирі поля Copart — щоб звірити назви ключів, якщо Copart змінить формат."""
+        if not lot_id.isdigit() or domain not in ("copart.com", "copart.ca"):
+            raise HTTPException(status_code=400, detail="bad lot or domain")
+        async with _client() as client:
+            raw, reason = await _fetch_copart(client, lot_id, domain)
+        if not raw:
+            raise HTTPException(status_code=502, detail=reason)
+        return {"fields": raw["lot"], "images": raw["images"]}
+
+
+# ---------- статика (для локального запуску; на GitHub Pages не потрібна) ----------
+def _static(name: str):
+    path = WEB_DIR / name
+
+    async def handler() -> FileResponse:
+        return FileResponse(str(path))
+
+    return handler
+
+
+for _name in WEB_FILES:
+    if (WEB_DIR / _name).is_file():
+        app.add_api_route(f"/{_name}", _static(_name), methods=["GET"], include_in_schema=False)
+if (WEB_DIR / "index.html").is_file():
+    app.add_api_route("/", _static("index.html"), methods=["GET"], include_in_schema=False)
+else:
+    @app.get("/")
+    async def root() -> dict[str, str]:
+        return {"service": "AutoShine Import API", "docs": "/docs"}
