@@ -24,14 +24,14 @@
         </span>
         <span class="brand__text">
           <span class="brand__name">AutoShine Import</span>
-          <span class="brand__sub">Калькулятор лотів США та Канади</span>
+          <span class="brand__sub">Калькулятор авто під ключ</span>
         </span>
       </a>
 
       <nav class="topbar__nav">
         <a href="#calc-app" class="nav-pill nav-pill--active">Калькулятор</a>
         <button type="button" id="copyEstimateBtn" class="btn-outline">Копіювати кошторис</button>
-        <button type="button" id="printPdfBtn" class="btn-dark">Зберегти PDF</button>
+        <button type="button" id="printPdfBtn" class="btn-dark">PDF</button>
       </nav>
     </div>
   </header>
@@ -45,11 +45,11 @@
             type="url"
             id="lotUrlInput"
             class="scan-bar__input"
-            placeholder="Посилання на лот Copart / IAAI, номер лоту або VIN (напр. https://www.copart.com/lot/80964546/)"
+            placeholder="https://www.copart.com/lot/80964546/ або VIN"
           />
           <button type="button" id="clearUrlBtn" class="scan-bar__clear" title="Очистити">✕</button>
         </div>
-        <button type="button" id="scanLotBtn" class="btn-scan">Сканувати лот</button>
+        <button type="button" id="scanLotBtn" class="btn-scan">Сканувати</button>
       </div>
       <div id="scanStatus" class="scan-status" hidden></div>
     </section>
@@ -57,11 +57,11 @@
     <div class="calc-banner">
       <div class="calc-banner__left">
         <span class="calc-banner__badge">2026</span>
-        <span>Калькулятор вартості авто під ключ</span>
+        <span>Калькулятор авто під ключ</span>
       </div>
       <span
         class="calc-banner__hint"
-        title="Усі суми в USD ($). Вартість доставки до Klaipėda автоматично змінюється залежно від штату або провінції."
+        title="Усі суми в USD ($). Розрахунок під ключ із доставкою до Klaipėda та маршрутом по Україні."
       >?</span>
     </div>
 
@@ -70,28 +70,28 @@
         <div class="card alert-card">
           <div class="alert-card__header">
             <span class="alert-card__dot"></span>
-            <h2 class="alert-card__title">Важливі умови та доплати</h2>
+            <h2 class="alert-card__title">Тимчасові додаткові платежі та умови</h2>
           </div>
 
           <div class="alert-list">
             <div class="alert-item alert-item--danger">
               <span class="alert-item__icon">⚠️</span>
               <div>
-                <strong>Обов'язкові доплати до доставки:</strong> перевіряйте габарити кузова та особливі умови перед ставкою.
+                <strong>Обов'язкові доплати:</strong> перевіряйте габарити кузова та умови лоту перед ставкою.
               </div>
             </div>
 
             <div class="alert-item alert-item--danger">
               <span class="alert-item__icon">🚫</span>
               <div>
-                <strong>Waterflood / Electro:</strong> не викуповувати без попереднього погодження з менеджером.
+                <strong>Waterflood / Electro:</strong> НЕ купувати без підтвердження компанії.
               </div>
             </div>
 
             <div class="alert-item">
               <span class="alert-item__icon">📍</span>
               <div>
-                <strong>Hyundai Santa Fe:</strong> діє тимчасова доплата <strong>+200 $</strong> до доставки.
+                <strong>Hyundai Santa Fe:</strong> доплата <strong>+200 $</strong> до доставки.
               </div>
             </div>
 
@@ -105,7 +105,7 @@
                   class="insurance-link"
                 >
                   <strong>Страхування по фото з аукціону — <span class="js-insurance">75</span> $ ↗</strong>
-                </a>: покриває ремонт можливих пошкоджень під час транспортування.
+                </a>
               </div>
             </div>
           </div>
@@ -152,7 +152,7 @@
           <div id="lotWarnings"></div>
 
           <div class="doc-box">
-            <div class="doc-box__title">Примітка щодо документів</div>
+            <div class="doc-box__title">Тип документів</div>
             <p>
               Нестандартні документи аукціону (Non-Repairable, Certificate of Destruction тощо) можуть потребувати додаткових витрат на оформлення.
             </p>
@@ -176,7 +176,7 @@
           <div class="field">
             <label for="yearInput">Рік випуску</label>
             <input type="number" id="yearInput" class="input" value="2022" min="1990" />
-            <small>Звіряйте рік випуску по фото шильдика на стійці</small>
+            <small>Звіряйте рік випуску по фото шильдика</small>
           </div>
 
           <div class="field">
@@ -188,7 +188,7 @@
 
         <div class="fields-3">
           <div class="field">
-            <label for="stateSelect">Штат / Провінція аукціону</label>
+            <label for="stateSelect">Штат / Провінція</label>
             <select id="stateSelect" class="input"></select>
           </div>
 
@@ -222,25 +222,30 @@
         </div>
 
         <div class="field">
-          <label>Плата за габарити кузова</label>
+          <label>Плата за габарити</label>
           <div class="body-grid" id="bodyTypeGroup">
             <button type="button" class="body-btn is-active" data-body="standard">
+              <span class="body-btn__icon">🚗</span>
               <span class="body-btn__name">Sedan / Coupe</span>
               <span class="body-btn__sub">Стандарт</span>
             </button>
             <button type="button" class="body-btn" data-body="motorcycle">
+              <span class="body-btn__icon">🏍️</span>
               <span class="body-btn__name">Motorcycle</span>
               <span class="body-btn__sub">×0.75</span>
             </button>
             <button type="button" class="body-btn" data-body="crossover">
+              <span class="body-btn__icon">🚙</span>
               <span class="body-btn__name">Crossover</span>
               <span class="body-btn__sub">+100$</span>
             </button>
             <button type="button" class="body-btn" data-body="pickup">
+              <span class="body-btn__icon">🛻</span>
               <span class="body-btn__name">Pickup</span>
               <span class="body-btn__sub">×1.5</span>
             </button>
             <button type="button" class="body-btn" data-body="non_standard">
+              <span class="body-btn__icon">🚐</span>
               <span class="body-btn__name">Non-Standard</span>
               <span class="body-btn__sub">×2</span>
             </button>
@@ -257,14 +262,14 @@
               rel="noopener noreferrer"
               class="insurance-card__title insurance-link"
             >Страхування по фото з аукціону (<span class="js-insurance">75</span> $) — умови страхування ↗</a>
-            <span class="insurance-card__desc">Ремонт пошкоджень при доставці виконується за рахунок цього страхування</span>
+            <span class="insurance-card__desc">Покриває ремонт пошкоджень під час транспортування</span>
           </div>
         </div>
 
         <div class="divider"></div>
 
         <div class="section-head">
-          <h3 class="section-title">Логістика по Європі, Україні та розмитнення</h3>
+          <h3 class="section-title">Логістика та розмитнення</h3>
         </div>
 
         <div class="fields-2">
@@ -324,14 +329,14 @@
 
           <div class="field">
             <label for="commentInput">Коментар до кошторису</label>
-            <input type="text" id="commentInput" class="input" placeholder="Наприклад: доставка до Харкова, без ремонту" />
+            <input type="text" id="commentInput" class="input" placeholder="Наприклад: доставка до Харкова" />
           </div>
         </div>
 
         <div class="summary-footer">
           <div class="summary-breakdown" id="summaryBreakdown"></div>
           <div class="total-box">
-            <div class="total-box__label">Загальна вартість під ключ</div>
+            <div class="total-box__label">Загальна вартість</div>
             <div class="total-box__value" id="totalCostDisplay">0$</div>
           </div>
         </div>
