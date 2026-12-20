@@ -230,7 +230,7 @@ def _collect_from_images_list(lists: dict[str, Any], base_url: str) -> list[str]
         for item in items:
             raw = ""
             if isinstance(item, dict):
-                for fk in ("url", "link", "fullUrl", "imageUrl", "hdUrl", "src", "path"):
+                for fk in ("url", "link", "fullUrl", "imageUrl", "hdUrl", "src", "path", "thumbUrl"):
                     if isinstance(item.get(fk), str) and item.get(fk).strip():
                         raw = item[fk].strip()
                         break
@@ -244,8 +244,6 @@ def _collect_from_images_list(lists: dict[str, Any], base_url: str) -> list[str]
                 out.append(hd)
             if norm not in out and len(out) < 24:
                 out.append(norm)
-        if out and re.search(r"high|full", key, re.I):
-            break
     return out
 
 
@@ -256,10 +254,12 @@ def _collect_from_lot_fields(lot: dict[str, Any], base_url: str) -> list[str]:
         cur = stack.pop()
         if isinstance(cur, str):
             norm = _normalize_photo_candidate(cur, base_url)
-            if norm and re.search(r"\.(jpg|jpeg|png|webp)(\?|$)|cs\.copart|vis\.copart|images\.copart|iaai", norm, re.I):
+            if norm and re.search(r"\.(jpg|jpeg|png|webp)(\?|$)|copart|iaai|vis\.|cs\.|images\.", norm, re.I):
                 hd = _best_image_url(norm)
                 if hd not in out:
                     out.append(hd)
+                if norm not in out and len(out) < 24:
+                    out.append(norm)
         elif isinstance(cur, list):
             stack.extend(cur)
         elif isinstance(cur, dict):
@@ -295,9 +295,12 @@ async def _fetch_copart(client: httpx.AsyncClient, lot_id: str, domain: str) -> 
                 timeout=14.0,
             )
             if img_resp.status_code == 200:
-                lists = ((img_resp.json().get("data") or {}).get("imagesList")) or {}
+                payload_data = img_resp.json().get("data") or {}
+                lists = payload_data.get("imagesList") or {}
                 if isinstance(lists, dict):
                     images = _collect_from_images_list(lists, base_url)
+                if not images:
+                    images = _collect_from_lot_fields(payload_data, base_url)
                 if images:
                     break
         except (httpx.HTTPError, ValueError):
@@ -434,21 +437,30 @@ async def proxy_image(url: str) -> Response:
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise HTTPException(status_code=400, detail="bad url")
     referer = f"https://www.{parsed.netloc.lower().removeprefix('www.')}/"
+    candidates = [u]
+    orig = re.sub(r"_hd\.(jpg|jpeg|png|webp)(\?.*)?$", r"_ful.\1\2", u, flags=re.I)
+    if orig not in candidates:
+        candidates.append(orig)
+    headers = {
+        "User-Agent": UA,
+        "Referer": referer,
+        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+        "Sec-Fetch-Dest": "image",
+        "Sec-Fetch-Mode": "no-cors",
+        "Sec-Fetch-Site": "cross-site",
+    }
     try:
         async with _client() as client:
-            resp = await client.get(
-                u,
-                headers={"User-Agent": UA, "Referer": referer, "Accept": "image/avif,image/webp,image/*,*/*;q=0.8"},
-                timeout=15.0,
-            )
+            for cand in candidates:
+                resp = await client.get(cand, headers=headers, timeout=15.0)
+                if resp.status_code == 200 and resp.content and len(resp.content) > 64:
+                    ct = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip().lower()
+                    if not ct.startswith("image/"):
+                        ct = "image/jpeg"
+                    return Response(content=resp.content, media_type=ct, headers={"Cache-Control": "public, max-age=3600"})
     except httpx.HTTPError:
         raise HTTPException(status_code=502, detail="image fetch error")
-    if resp.status_code != 200 or not resp.content:
-        raise HTTPException(status_code=502, detail="image unavailable")
-    content_type = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip()
-    if not content_type.startswith("image/"):
-        content_type = "image/jpeg"
-    return Response(content=resp.content, media_type=content_type, headers={"Cache-Control": "public, max-age=3600"})
+    raise HTTPException(status_code=502, detail="image unavailable")
 
 
 @app.post("/api/scan-lot")
