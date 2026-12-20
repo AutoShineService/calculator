@@ -1,16 +1,3 @@
-"""AutoShine Import — API для сканування лотів Copart / IAAI.
-
-Запуск локально:  uvicorn server:app --reload
-Render:            див. render.yaml
-
-Змінні оточення (усі необов'язкові):
-  ALLOWED_ORIGINS   через кому, напр. https://autoshineservice.github.io (за замовчуванням *)
-  SCRAPER_API_KEY   ключ ScraperAPI — Copart/IAAI блокують IP дата-центрів (Render), без проксі
-                    автопарсинг найчастіше не працює
-  SCRAPER_PARAMS    додаткові параметри ScraperAPI (за замовчуванням: premium=true&country_code=us)
-  PROXY_URL         свій (резидентний) проксі, напр. http://user:pass@host:port
-  ENABLE_DEBUG      1 — вмикає /api/debug/copart/{lot} (показує сирі поля Copart)
-"""
 import json
 import os
 import re
@@ -28,7 +15,6 @@ from pydantic import BaseModel
 
 BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = BASE_DIR / "static" if (BASE_DIR / "static").is_dir() else BASE_DIR
-# Віддаємо ТІЛЬКИ ці файли (щоб server.py та інше не були доступні ззовні)
 WEB_FILES = {"index.html", "app.js", "calc.js", "styles.css", "logo.png"}
 
 ALLOWED_ORIGINS = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()]
@@ -60,7 +46,6 @@ class ScanRequest(BaseModel):
     url: str
 
 
-# ---------- кеш (економить кредити проксі та пом'якшує ліміти) ----------
 _CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 CACHE_TTL = 600
 CACHE_MAX = 256
@@ -80,7 +65,6 @@ def _cache_put(key: str, value: dict[str, Any]) -> None:
     _CACHE[key] = (time.time(), value)
 
 
-# ---------- розбір посилання ----------
 def _extract_lot_info_from_url(url: str) -> dict[str, Any]:
     parsed = urlparse(url.strip())
     host = parsed.netloc.lower()
@@ -108,7 +92,7 @@ def _extract_lot_info_from_url(url: str) -> dict[str, Any]:
         year = int(words[yi])
 
     state = ""
-    for i in range(len(words) - 2, max(yi, 0), -1):  # останній токен-штат, після якого йде місто
+    for i in range(len(words) - 2, max(yi, 0), -1):
         if len(words[i]) == 2 and words[i].upper() in KNOWN_STATES:
             state = words[i].upper()
             break
@@ -119,12 +103,15 @@ def _extract_lot_info_from_url(url: str) -> dict[str, Any]:
         if cut > 0:
             title_words = title_words[:cut]
     return {
-        "auction": auction, "domain": domain, "lot_number": lot_number,
-        "title": " ".join(title_words).upper(), "year": year, "state": state,
+        "auction": auction,
+        "domain": domain,
+        "lot_number": lot_number,
+        "title": " ".join(title_words).upper(),
+        "year": year,
+        "state": state,
     }
 
 
-# ---------- мережа ----------
 def _client() -> httpx.AsyncClient:
     kwargs: dict[str, Any] = {"timeout": httpx.Timeout(25.0, connect=10.0), "follow_redirects": True}
     if PROXY_URL:
@@ -179,9 +166,7 @@ def _fuel_to_engine(ft: str) -> str:
     return "gasoline"
 
 
-# ---------- Copart ----------
 async def _fetch_copart(client: httpx.AsyncClient, lot_id: str, domain: str) -> tuple[dict[str, Any] | None, str]:
-    """Повертає (дані, причина_невдачі). причина: '' | 'blocked' | 'not_found' | 'error'."""
     referer = f"https://www.{domain}/lot/{lot_id}"
     try:
         resp = await _get(client, f"https://www.{domain}/public/data/lotdetails/solr/{lot_id}", referer)
@@ -194,7 +179,7 @@ async def _fetch_copart(client: httpx.AsyncClient, lot_id: str, domain: str) -> 
     try:
         lot = ((resp.json().get("data") or {}).get("lotDetails")) or None
     except ValueError:
-        return None, "blocked"  # HTML-заглушка антибот-захисту
+        return None, "blocked"
     if not lot:
         return None, "not_found"
 
@@ -278,7 +263,6 @@ def _normalize_copart(raw: dict[str, Any], lot_id: str, domain: str) -> dict[str
     }
 
 
-# ---------- IAAI (best-effort) ----------
 def _deep_find(node: Any, *names: str) -> Any:
     wanted = {n.lower() for n in names}
     stack = [node]
@@ -322,13 +306,15 @@ async def _fetch_iaai(client: httpx.AsyncClient, url: str) -> tuple[dict[str, An
         "auction": "IAAI",
         "title": " ".join(x for x in (str(year or ""), make, model) if x).upper(),
         "year": int(year) if str(year).isdigit() else None,
-        "make": make, "model": model, "vin": vin,
-        "image_url": images[0] if images else "", "images": images,
+        "make": make,
+        "model": model,
+        "vin": vin,
+        "image_url": images[0] if images else "",
+        "images": images,
         "details": [{"label": "Пробіг", "value": str(_deep_find(data, "Odometer", "OdometerReading") or "")}],
     }, ""
 
 
-# ---------- маршрути ----------
 @app.get("/health")
 async def health() -> dict[str, str]:
     return {"status": "ok"}
@@ -348,8 +334,13 @@ async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
         "year": base["year"],
         "state": base["state"],
         "region": "CA" if base["state"] in CA_PROVINCES else "US",
-        "vin": "", "engine": "", "volume": 0, "bid": 0,
-        "image_url": "", "images": [], "details": [],
+        "vin": "",
+        "engine": "",
+        "volume": 0,
+        "bid": 0,
+        "image_url": "",
+        "images": [],
+        "details": [],
         "parsed_ok": False,
     }
 
@@ -386,7 +377,6 @@ async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
 if ENABLE_DEBUG:
     @app.get("/api/debug/copart/{lot_id}")
     async def debug_copart(lot_id: str, domain: str = "copart.com") -> dict[str, Any]:
-        """Сирі поля Copart — щоб звірити назви ключів, якщо Copart змінить формат."""
         if not lot_id.isdigit() or domain not in ("copart.com", "copart.ca"):
             raise HTTPException(status_code=400, detail="bad lot or domain")
         async with _client() as client:
@@ -396,7 +386,6 @@ if ENABLE_DEBUG:
         return {"fields": raw["lot"], "images": raw["images"]}
 
 
-# ---------- статика (для локального запуску; на GitHub Pages не потрібна) ----------
 def _static(name: str):
     path = WEB_DIR / name
 
