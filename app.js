@@ -29,6 +29,8 @@ let lastBreakdown = [];
 let scanToken = 0;
 const known = { volume: false, fuel: false, year: false };
 
+const BAD_IMAGE_RE = /(logo|icon|sprite|avatar|banner|badge|watermark|placeholder|blank|spacer|whe|wheel|report|autocheck|carfax|favicon|\.svg(\?|$)|\.gif(\?|$))/i;
+
 function num(input, fallback = 0) {
   const v = parseFloat(input?.value);
   return Number.isFinite(v) && v >= 0 ? v : fallback;
@@ -54,9 +56,15 @@ function normalizeVolume(v) {
   return n > 20 ? Math.round(n / 100) / 10 : n;
 }
 
+function isCleanPhotoUrl(rawUrl) {
+  const u = String(rawUrl || "").trim();
+  if (!/^https?:\/\//i.test(u)) return false;
+  return !BAD_IMAGE_RE.test(u);
+}
+
 function toHighResUrl(rawUrl) {
   const u = String(rawUrl || "").trim();
-  if (!u) return "";
+  if (!isCleanPhotoUrl(u)) return "";
   return u
     .replace(/(_ful|_thb|_mid|_sm|_xs)\.(jpg|jpeg|png|webp)(\?.*)?$/i, "_hd.$2$3")
     .replace(/\/(thumb|thumbnail|small|medium)\//i, "/full/");
@@ -179,7 +187,7 @@ function parseLotUrl(rawUrl) {
 }
 
 function renderGallery(images) {
-  const unique = [...new Set((images || []).filter(Boolean))].slice(0, 12);
+  const unique = [...new Set((images || []).filter(isCleanPhotoUrl))].slice(0, 12);
   els.lotThumbs.replaceChildren();
   els.lotPhotoImg.style.display = "none";
   els.lotPhotoPlaceholder.style.display = "flex";
@@ -205,7 +213,7 @@ function renderGallery(images) {
     els.lotPhotoImg.style.display = "block";
     els.lotPhotoPlaceholder.style.display = "none";
     els.lotPhotoImg.referrerPolicy = "no-referrer";
-    els.lotPhotoImg.decoding = "async";
+    els.lotPhotoImg.decoding = "sync";
     els.lotPhotoImg.onerror = () => {
       list.shift();
       if (list.length) {
@@ -228,6 +236,12 @@ function renderGallery(images) {
     img.referrerPolicy = "no-referrer";
     img.decoding = "async";
     img.addEventListener("click", () => setMain(idx));
+    img.addEventListener("load", () => {
+      if (img.naturalWidth > 0 && img.naturalWidth < 120) {
+        img.remove();
+        els.lotThumbs.hidden = els.lotThumbs.children.length === 0;
+      }
+    });
     img.addEventListener("error", () => {
       list.shift();
       if (list.length) {
