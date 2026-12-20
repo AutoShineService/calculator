@@ -77,21 +77,33 @@ function resetMainPhoto() {
   els.lotPhotoPlaceholder.hidden = false;
 }
 
-function loadImageWithFallback(url, onSuccess, onFail) {
-  const tryLoad = (src, allowProxy) => {
-    const img = new Image();
-    img.referrerPolicy = "no-referrer";
-    img.onload = () => onSuccess(img, src);
-    img.onerror = () => {
-      if (allowProxy) {
-        tryLoad(toProxiedUrl(url), false);
-      } else {
-        onFail();
-      }
-    };
-    img.src = src;
-  };
-  tryLoad(url.trim(), true);
+function attachPhoto(url, token) {
+  const clean = url.trim();
+  els.lotPhotoBox.querySelectorAll("img").forEach((n) => n.remove());
+  const img = document.createElement("img");
+  img.className = "lot-main-img";
+  img.referrerPolicy = "no-referrer";
+  let triedProxy = false;
+
+  img.addEventListener("load", () => {
+    if (token !== scanToken) return;
+    els.lotPhotoPlaceholder.hidden = true;
+  });
+
+  img.addEventListener("error", () => {
+    if (token !== scanToken) return;
+    if (!triedProxy) {
+      triedProxy = true;
+      img.src = toProxiedUrl(clean);
+      return;
+    }
+    img.remove();
+    els.lotPhotoPlaceholder.hidden = false;
+  });
+
+  els.lotPhotoPlaceholder.hidden = true;
+  els.lotPhotoBox.append(img);
+  img.src = clean;
 }
 
 function showMainPhoto(url) {
@@ -99,16 +111,51 @@ function showMainPhoto(url) {
     resetMainPhoto();
     return;
   }
-  loadImageWithFallback(
-    url,
-    (img) => {
-      els.lotPhotoBox.querySelectorAll("img").forEach((n) => n.remove());
-      img.className = "lot-main-img";
-      els.lotPhotoPlaceholder.hidden = true;
-      els.lotPhotoBox.append(img);
-    },
-    () => resetMainPhoto()
-  );
+  attachPhoto(url, scanToken);
+}
+
+function renderGallery(images, token = scanToken) {
+  const unique = [...new Set((images || []).filter(isValidUrl))].slice(0, 12);
+  els.lotThumbs.replaceChildren();
+  els.lotThumbs.hidden = true;
+  resetMainPhoto();
+
+  if (!unique.length) return;
+
+  attachPhoto(unique[0], token);
+
+  unique.forEach((src, idx) => {
+    const clean = src.trim();
+    const thumb = document.createElement("img");
+    thumb.alt = `Фото ${idx + 1}`;
+    thumb.referrerPolicy = "no-referrer";
+    if (idx === 0) thumb.classList.add("is-selected");
+    let triedProxy = false;
+
+    thumb.addEventListener("load", () => {
+      if (token !== scanToken) return;
+      els.lotThumbs.hidden = els.lotThumbs.children.length === 0;
+    });
+
+    thumb.addEventListener("error", () => {
+      if (token !== scanToken) return;
+      if (!triedProxy) {
+        triedProxy = true;
+        thumb.src = toProxiedUrl(clean);
+        return;
+      }
+      thumb.remove();
+      els.lotThumbs.hidden = els.lotThumbs.children.length === 0;
+    });
+
+    thumb.addEventListener("click", () => {
+      [...els.lotThumbs.children].forEach((n, i) => n.classList.toggle("is-selected", i === idx));
+      attachPhoto(clean, scanToken);
+    });
+
+    els.lotThumbs.append(thumb);
+    thumb.src = clean;
+  });
 }
 
 function initStaticUi() {
@@ -219,36 +266,6 @@ function parseLotUrl(rawUrl) {
   return out;
 }
 
-function renderGallery(images) {
-  const unique = [...new Set((images || []).filter(isValidUrl))].slice(0, 12);
-  els.lotThumbs.replaceChildren();
-  els.lotThumbs.hidden = true;
-  resetMainPhoto();
-
-  if (!unique.length) return;
-
-  showMainPhoto(unique[0]);
-
-  unique.forEach((src, idx) => {
-    loadImageWithFallback(
-      src,
-      (img) => {
-        img.alt = `Фото ${idx + 1}`;
-        if (idx === 0) img.classList.add("is-selected");
-        img.addEventListener("click", () => {
-          [...els.lotThumbs.children].forEach((n, i) => n.classList.toggle("is-selected", i === idx));
-          showMainPhoto(src);
-        });
-        els.lotThumbs.append(img);
-        els.lotThumbs.hidden = els.lotThumbs.children.length === 0;
-      },
-      () => {
-        els.lotThumbs.hidden = els.lotThumbs.children.length === 0;
-      }
-    );
-  });
-}
-
 function renderDetails(details) {
   els.lotDetails.replaceChildren();
   (details || []).forEach(({ label, value }) => {
@@ -294,7 +311,7 @@ function applyTempSurcharge(title) {
   }
 }
 
-function applyLot(d, shouldRecalc = true) {
+function applyLot(d, shouldRecalc = true, token = scanToken) {
   const title = d.title || [d.year, d.make, d.model].filter(Boolean).join(" ").toUpperCase();
   if (title) els.lotTitleDisplay.textContent = title;
   if (d.vin && isVin(d.vin)) els.vinInput.value = d.vin.toUpperCase();
@@ -317,8 +334,8 @@ function applyLot(d, shouldRecalc = true) {
     els.stateSelect.value = d.state;
     manualDelivery = false;
   }
-  if (Array.isArray(d.images) && d.images.length) renderGallery(d.images);
-  else if (d.image_url) renderGallery([d.image_url]);
+  if (Array.isArray(d.images) && d.images.length) renderGallery(d.images, token);
+  else if (d.image_url) renderGallery([d.image_url], token);
   if (Array.isArray(d.details)) renderDetails(d.details);
   renderWarnings(buildWarnings(d));
   applyTempSurcharge(title);
@@ -449,7 +466,7 @@ async function scanLot() {
     let data = {};
     if (input.kind === "url") {
       data = parseLotUrl(input.url);
-      applyLot(data, false);
+      applyLot(data, false, token);
       const remote = await fetchRemote(input.url, notes);
       if (token !== scanToken) return;
       if (remote) {
@@ -457,12 +474,12 @@ async function scanLot() {
           Object.entries(remote).filter(([, v]) => v !== "" && v !== null && !(Array.isArray(v) && !v.length))
         );
         data = { ...data, ...clean };
-        applyLot(data, false);
+        applyLot(data, false, token);
         notes.unshift(remote.message || (remote.parsed_ok ? "Дані лоту підтягнуто автоматично." : "Аукціон не віддав повні дані — перевірте штат і ставку вручну."));
       }
     } else {
       data = { vin: input.vin };
-      applyLot(data, false);
+      applyLot(data, false, token);
     }
 
     const vin = data.vin || (isVin(els.vinInput.value) ? els.vinInput.value : "");
