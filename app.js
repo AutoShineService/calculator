@@ -7,6 +7,9 @@ const SCAN_API_URL = RENDER_API_BASE
 const PROXY_IMG_URL = RENDER_API_BASE
   ? `${RENDER_API_BASE.replace(/\/+$/, "")}/api/proxy-image`
   : "/api/proxy-image";
+const VIN_PHOTOS_URL = RENDER_API_BASE
+  ? `${RENDER_API_BASE.replace(/\/+$/, "")}/api/vin-photos`
+  : "/api/vin-photos";
 
 const { PRICING, STATES, STATE_MAP, auctionFee, deliveryCost, customs, tempSurcharge, sumTotal } = window.AutoShineCalc;
 
@@ -30,6 +33,7 @@ let manualCustoms = false;
 let autoSurcharge = false;
 let lastBreakdown = [];
 let scanToken = 0;
+let hasRenderedPhotos = false;
 const known = { volume: false, fuel: false, year: false };
 
 function num(input, fallback = 0) {
@@ -75,6 +79,7 @@ function el(tag, cls, text) {
 function resetMainPhoto() {
   els.lotPhotoBox.querySelectorAll("img").forEach((n) => n.remove());
   els.lotPhotoPlaceholder.hidden = false;
+  hasRenderedPhotos = false;
 }
 
 function attachPhoto(url, token) {
@@ -88,6 +93,7 @@ function attachPhoto(url, token) {
   img.addEventListener("load", () => {
     if (token !== scanToken) return;
     els.lotPhotoPlaceholder.hidden = true;
+    hasRenderedPhotos = true;
   });
 
   img.addEventListener("error", () => {
@@ -98,20 +104,15 @@ function attachPhoto(url, token) {
       return;
     }
     img.remove();
-    els.lotPhotoPlaceholder.hidden = false;
+    if (!els.lotThumbs.children.length) {
+      els.lotPhotoPlaceholder.hidden = false;
+      hasRenderedPhotos = false;
+    }
   });
 
   els.lotPhotoPlaceholder.hidden = true;
   els.lotPhotoBox.append(img);
   img.src = clean;
-}
-
-function showMainPhoto(url) {
-  if (!isValidUrl(url)) {
-    resetMainPhoto();
-    return;
-  }
-  attachPhoto(url, scanToken);
 }
 
 function renderGallery(images, token = scanToken) {
@@ -135,6 +136,9 @@ function renderGallery(images, token = scanToken) {
     thumb.addEventListener("load", () => {
       if (token !== scanToken) return;
       els.lotThumbs.hidden = els.lotThumbs.children.length === 0;
+      if (!els.lotPhotoBox.querySelector("img")) {
+        attachPhoto(clean, token);
+      }
     });
 
     thumb.addEventListener("error", () => {
@@ -156,6 +160,23 @@ function renderGallery(images, token = scanToken) {
     els.lotThumbs.append(thumb);
     thumb.src = clean;
   });
+}
+
+async function fetchVinPhotos(vin) {
+  const clean = (vin || "").trim().toUpperCase();
+  if (!isVin(clean)) return [];
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 12000);
+  try {
+    const r = await fetch(`${VIN_PHOTOS_URL}?vin=${encodeURIComponent(clean)}`, { signal: ctrl.signal });
+    if (!r.ok) return [];
+    const data = await r.json();
+    return Array.isArray(data?.images) ? data.images.filter(isValidUrl) : [];
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(t);
+  }
 }
 
 function initStaticUi() {
@@ -442,6 +463,13 @@ function applyDecodedVin(x, shouldRecalc = true) {
   if (shouldRecalc) recalculate();
 }
 
+async function maybeLoadVinPhotos(vin, token) {
+  if (!isVin(vin) || hasRenderedPhotos) return;
+  const photos = await fetchVinPhotos(vin);
+  if (token !== scanToken || hasRenderedPhotos || !photos.length) return;
+  renderGallery(photos, token);
+}
+
 function classifyInput(raw) {
   const s = (raw || "").trim();
   if (isVin(s)) return { kind: "vin", vin: s.toUpperCase() };
@@ -479,6 +507,7 @@ async function scanLot() {
       }
     } else {
       data = { vin: input.vin };
+      els.vinInput.value = input.vin;
       applyLot(data, false, token);
     }
 
@@ -492,6 +521,8 @@ async function scanLot() {
       } else if (input.kind === "vin") {
         notes.push("VIN не розпізнано в базі NHTSA.");
       }
+      await maybeLoadVinPhotos(vin, token);
+      if (token !== scanToken) return;
     } else if (input.kind === "url") {
       notes.push("VIN не отримано — введіть його вручну для розшифровки.");
     }
@@ -550,11 +581,22 @@ els.vinInput.addEventListener("change", async () => {
   const raw = els.vinInput.value.trim();
   if (/^\d{7,10}$/.test(raw)) { els.lotUrlInput.value = raw; scanLot(); return; }
   if (!isVin(raw)) return;
-  els.vinInput.value = raw.toUpperCase();
+  const cleanVin = raw.toUpperCase();
+  els.vinInput.value = cleanVin;
+  const token = ++scanToken;
   setStatus("Розшифровка VIN…");
-  const decoded = await decodeVin(raw);
-  if (decoded) { applyDecodedVin(decoded, true); setStatus("VIN розшифровано (NHTSA)."); }
-  else setStatus("VIN не розпізнано в базі NHTSA.", true);
+  const decoded = await decodeVin(cleanVin);
+  if (token !== scanToken) return;
+  if (decoded) {
+    applyDecodedVin(decoded, true);
+    await maybeLoadVinPhotos(cleanVin, token);
+    if (token !== scanToken) return;
+    setStatus("VIN розшифровано (NHTSA).");
+  } else {
+    await maybeLoadVinPhotos(cleanVin, token);
+    if (token !== scanToken) return;
+    setStatus("VIN не розпізнано в базі NHTSA.", true);
+  }
 });
 
 els.bodyTypeGroup.addEventListener("click", (e) => {
