@@ -1,6 +1,6 @@
 "use strict";
 
-const PRICING = {
+const AUTOSHINE_PRICING = {
   insurance: 450,
   defaultDelivery: 1600,
   defaults: {
@@ -120,9 +120,9 @@ function auctionFee(bid) {
 }
 
 function deliveryCost(stateCode, bodyType = "standard") {
-  const base = STATE_MAP[stateCode]?.price ?? PRICING.defaultDelivery;
-  const mult = PRICING.bodyMultipliers[bodyType] ?? 1;
-  const flat = PRICING.bodyFlatAdd[bodyType] ?? 0;
+  const base = STATE_MAP[stateCode]?.price ?? AUTOSHINE_PRICING.defaultDelivery;
+  const mult = AUTOSHINE_PRICING.bodyMultipliers[bodyType] ?? 1;
+  const flat = AUTOSHINE_PRICING.bodyFlatAdd[bodyType] ?? 0;
   return Math.round(base * mult + flat);
 }
 
@@ -145,7 +145,7 @@ function customs({ bid, auctionFee: fee, delivery, insurance, year, engine, volu
 
 function tempSurcharge(title) {
   const text = String(title || "");
-  return PRICING.tempSurcharges.reduce((sum, item) => (item.pattern.test(text) ? sum + item.amount : sum), 0);
+  return AUTOSHINE_PRICING.tempSurcharges.reduce((sum, item) => (item.pattern.test(text) ? sum + item.amount : sum), 0);
 }
 
 function sumTotal(v) {
@@ -158,7 +158,7 @@ function sumTotal(v) {
 }
 
 window.AutoShineCalc = {
-  PRICING,
+  PRICING: AUTOSHINE_PRICING,
   STATES,
   STATE_MAP,
   auctionFee,
