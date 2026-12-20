@@ -4,7 +4,7 @@ import re
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urljoin, urlparse
+from urllib.parse import quote, unquote, urljoin, urlparse
 
 import httpx
 from bs4 import BeautifulSoup
@@ -37,6 +37,7 @@ BAD_URL_PATTERNS = re.compile(
     r"(^|/|_|-)(logo|icon|sprite|avatar|banner|badge|watermark|placeholder|blank|spacer|favicon)(/|_|-|\.|\?|$)",
     re.I,
 )
+VIN_RE = re.compile(r"^[A-HJ-NPR-Z0-9]{17}$", re.I)
 
 app = FastAPI(title="AutoShine Import API")
 app.add_middleware(
@@ -51,12 +52,12 @@ class ScanRequest(BaseModel):
     url: str
 
 
-_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_CACHE: dict[str, tuple[float, Any]] = {}
 CACHE_TTL = 900
 CACHE_MAX = 256
 
 
-def _cache_get(key: str) -> dict[str, Any] | None:
+def _cache_get(key: str) -> Any:
     hit = _CACHE.get(key)
     if hit and time.time() - hit[0] < CACHE_TTL:
         return hit[1]
@@ -64,7 +65,7 @@ def _cache_get(key: str) -> dict[str, Any] | None:
     return None
 
 
-def _cache_put(key: str, value: dict[str, Any]) -> None:
+def _cache_put(key: str, value: Any) -> None:
     if len(_CACHE) >= CACHE_MAX:
         _CACHE.pop(min(_CACHE, key=lambda k: _CACHE[k][0]), None)
     _CACHE[key] = (time.time(), value)
@@ -425,9 +426,59 @@ async def _fetch_iaai(client: httpx.AsyncClient, url: str) -> tuple[dict[str, An
     }, ""
 
 
+async def _search_vin_images(vin: str) -> list[str]:
+    found: list[str] = []
+    headers = {
+        "User-Agent": UA,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=6.0), follow_redirects=True) as client:
+            for query_url, referer in (
+                (f"https://www.bing.com/images/search?q={quote(vin)}&form=HDRSC2", "https://www.bing.com/"),
+                (f"https://html.duckduckgo.com/html/?q={quote(vin)}", "https://html.duckduckgo.com/"),
+            ):
+                try:
+                    r = await client.get(query_url, headers={**headers, "Referer": referer})
+                except httpx.HTTPError:
+                    continue
+                if r.status_code != 200 or not r.text:
+                    continue
+                for raw_match in re.findall(r"https?://[^\s\"'<>\\]+?\.(?:jpg|jpeg|png|webp)(?:\?[^\s\"'<>\\]*)?", r.text, re.I):
+                    unescaped = unquote(raw_match.replace("\\/", "/"))
+                    norm = _normalize_photo_candidate(unescaped, referer)
+                    if not norm:
+                        continue
+                    host_l = urlparse(norm).netloc.lower()
+                    if any(skip in host_l for skip in ("bing.com", "microsoft.com", "duckduckgo.com", "gstatic.com", "doubleclick")):
+                        continue
+                    if norm not in found:
+                        found.append(norm)
+                    if len(found) >= 12:
+                        return found
+    except Exception:
+        pass
+    return found
+
+
 @app.get("/health")
 async def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/api/vin-photos")
+async def vin_photos(vin: str) -> dict[str, Any]:
+    clean_vin = (vin or "").strip().upper()
+    if not VIN_RE.fullmatch(clean_vin):
+        raise HTTPException(status_code=400, detail="bad vin")
+    cache_key = f"VIN_PHOTOS:{clean_vin}"
+    cached = _cache_get(cache_key)
+    if isinstance(cached, list):
+        return {"vin": clean_vin, "images": cached}
+    images = await _search_vin_images(clean_vin)
+    _cache_put(cache_key, images)
+    return {"vin": clean_vin, "images": images}
 
 
 @app.get("/api/proxy-image")
