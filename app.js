@@ -82,93 +82,92 @@ function resetMainPhoto() {
   hasRenderedPhotos = false;
 }
 
-function attachPhoto(url, token) {
+function resolveWorkingImage(url, onReady) {
   const clean = url.trim();
+  const tryUrl = (candidate, allowProxy) => {
+    const tester = new Image();
+    tester.referrerPolicy = "no-referrer";
+    tester.onload = () => {
+      if (tester.naturalWidth > 40 && tester.naturalHeight > 40) {
+        onReady(candidate);
+      } else if (allowProxy) {
+        tryUrl(toProxiedUrl(clean), false);
+      } else {
+        onReady("");
+      }
+    };
+    tester.onerror = () => {
+      if (allowProxy) {
+        tryUrl(toProxiedUrl(clean), false);
+      } else {
+        onReady("");
+      }
+    };
+    tester.src = candidate;
+  };
+  tryUrl(clean, true);
+}
+
+function setMainDisplaySrc(workingSrc, token) {
+  if (token !== scanToken || !workingSrc) return;
   els.lotPhotoBox.querySelectorAll("img").forEach((n) => n.remove());
   const img = document.createElement("img");
   img.className = "lot-main-img";
+  img.alt = "Фото авто";
   img.referrerPolicy = "no-referrer";
-  let triedProxy = false;
-
-  img.addEventListener("load", () => {
-    if (token !== scanToken) return;
-    els.lotPhotoPlaceholder.hidden = true;
-    hasRenderedPhotos = true;
-  });
-
-  img.addEventListener("error", () => {
-    if (token !== scanToken) return;
-    if (!triedProxy) {
-      triedProxy = true;
-      img.src = toProxiedUrl(clean);
-      return;
-    }
-    img.remove();
-    if (!els.lotThumbs.children.length) {
-      els.lotPhotoPlaceholder.hidden = false;
-      hasRenderedPhotos = false;
-    }
-  });
-
+  img.src = workingSrc;
   els.lotPhotoPlaceholder.hidden = true;
+  hasRenderedPhotos = true;
   els.lotPhotoBox.append(img);
-  img.src = clean;
 }
 
 function renderGallery(images, token = scanToken) {
-  const unique = [...new Set((images || []).filter(isValidUrl))].slice(0, 12);
+  const unique = [...new Set((images || []).filter(isValidUrl))].slice(0, 14);
   els.lotThumbs.replaceChildren();
   els.lotThumbs.hidden = true;
   resetMainPhoto();
 
   if (!unique.length) return;
 
-  attachPhoto(unique[0], token);
+  let mainAssigned = false;
+  const loadedEntries = [];
 
-  unique.forEach((src, idx) => {
-    const clean = src.trim();
-    const thumb = document.createElement("img");
-    thumb.alt = `Фото ${idx + 1}`;
-    thumb.referrerPolicy = "no-referrer";
-    if (idx === 0) thumb.classList.add("is-selected");
-    let triedProxy = false;
+  unique.forEach((rawUrl) => {
+    resolveWorkingImage(rawUrl, (workingSrc) => {
+      if (token !== scanToken || !workingSrc) return;
+      const idx = loadedEntries.length;
+      loadedEntries.push(workingSrc);
 
-    thumb.addEventListener("load", () => {
-      if (token !== scanToken) return;
-      els.lotThumbs.hidden = els.lotThumbs.children.length === 0;
-      if (!els.lotPhotoBox.querySelector("img")) {
-        attachPhoto(clean, token);
+      const thumb = document.createElement("img");
+      thumb.alt = `Фото ${idx + 1}`;
+      thumb.referrerPolicy = "no-referrer";
+      thumb.src = workingSrc;
+      if (!mainAssigned) {
+        mainAssigned = true;
+        thumb.classList.add("is-selected");
+        setMainDisplaySrc(workingSrc, token);
       }
-    });
-
-    thumb.addEventListener("error", () => {
-      if (token !== scanToken) return;
-      if (!triedProxy) {
-        triedProxy = true;
-        thumb.src = toProxiedUrl(clean);
-        return;
-      }
-      thumb.remove();
+      thumb.addEventListener("click", () => {
+        if (token !== scanToken) return;
+        [...els.lotThumbs.children].forEach((n) => n.classList.remove("is-selected"));
+        thumb.classList.add("is-selected");
+        setMainDisplaySrc(workingSrc, token);
+      });
+      els.lotThumbs.append(thumb);
       els.lotThumbs.hidden = els.lotThumbs.children.length === 0;
     });
-
-    thumb.addEventListener("click", () => {
-      [...els.lotThumbs.children].forEach((n, i) => n.classList.toggle("is-selected", i === idx));
-      attachPhoto(clean, scanToken);
-    });
-
-    els.lotThumbs.append(thumb);
-    thumb.src = clean;
   });
 }
 
-async function fetchVinPhotos(vin) {
+async function fetchVinPhotos(vin, extraQuery = "") {
   const clean = (vin || "").trim().toUpperCase();
   if (!isVin(clean)) return [];
   const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), 12000);
+  const t = setTimeout(() => ctrl.abort(), 14000);
   try {
-    const r = await fetch(`${VIN_PHOTOS_URL}?vin=${encodeURIComponent(clean)}`, { signal: ctrl.signal });
+    const qs = new URLSearchParams({ vin: clean });
+    if (extraQuery.trim()) qs.set("q", extraQuery.trim());
+    const r = await fetch(`${VIN_PHOTOS_URL}?${qs.toString()}`, { signal: ctrl.signal });
     if (!r.ok) return [];
     const data = await r.json();
     return Array.isArray(data?.images) ? data.images.filter(isValidUrl) : [];
@@ -463,9 +462,10 @@ function applyDecodedVin(x, shouldRecalc = true) {
   if (shouldRecalc) recalculate();
 }
 
-async function maybeLoadVinPhotos(vin, token) {
+async function maybeLoadVinPhotos(vin, token, decoded = null) {
   if (!isVin(vin) || hasRenderedPhotos) return;
-  const photos = await fetchVinPhotos(vin);
+  const extra = decoded ? [decoded.ModelYear, decoded.Make, decoded.Model].filter(Boolean).join(" ") : els.lotTitleDisplay.textContent;
+  const photos = await fetchVinPhotos(vin, extra);
   if (token !== scanToken || hasRenderedPhotos || !photos.length) return;
   renderGallery(photos, token);
 }
@@ -521,7 +521,7 @@ async function scanLot() {
       } else if (input.kind === "vin") {
         notes.push("VIN не розпізнано в базі NHTSA.");
       }
-      await maybeLoadVinPhotos(vin, token);
+      await maybeLoadVinPhotos(vin, token, decoded);
       if (token !== scanToken) return;
     } else if (input.kind === "url") {
       notes.push("VIN не отримано — введіть його вручну для розшифровки.");
@@ -589,11 +589,11 @@ els.vinInput.addEventListener("change", async () => {
   if (token !== scanToken) return;
   if (decoded) {
     applyDecodedVin(decoded, true);
-    await maybeLoadVinPhotos(cleanVin, token);
+    await maybeLoadVinPhotos(cleanVin, token, decoded);
     if (token !== scanToken) return;
     setStatus("VIN розшифровано (NHTSA).");
   } else {
-    await maybeLoadVinPhotos(cleanVin, token);
+    await maybeLoadVinPhotos(cleanVin, token, null);
     if (token !== scanToken) return;
     setStatus("VIN не розпізнано в базі NHTSA.", true);
   }
