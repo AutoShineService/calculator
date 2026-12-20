@@ -47,7 +47,7 @@ class ScanRequest(BaseModel):
 
 
 _CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
-CACHE_TTL = 600
+CACHE_TTL = 900
 CACHE_MAX = 256
 
 
@@ -113,23 +113,23 @@ def _extract_lot_info_from_url(url: str) -> dict[str, Any]:
 
 
 def _client() -> httpx.AsyncClient:
-    kwargs: dict[str, Any] = {"timeout": httpx.Timeout(25.0, connect=10.0), "follow_redirects": True}
+    kwargs: dict[str, Any] = {"timeout": httpx.Timeout(18.0, connect=8.0), "follow_redirects": True}
     if PROXY_URL:
         kwargs["proxy"] = PROXY_URL
     return httpx.AsyncClient(**kwargs)
 
 
-async def _get(client: httpx.AsyncClient, url: str, referer: str) -> httpx.Response:
+async def _get(client: httpx.AsyncClient, url: str, referer: str, timeout: float = 18.0) -> httpx.Response:
     if SCRAPER_API_KEY:
         wrapped = f"https://api.scraperapi.com/?api_key={SCRAPER_API_KEY}&url={quote(url, safe='')}&{SCRAPER_PARAMS}"
-        return await client.get(wrapped, timeout=70.0)
+        return await client.get(wrapped, timeout=max(timeout, 22.0))
     headers = {
         "User-Agent": UA,
         "Accept": "application/json, text/plain, */*",
         "Accept-Language": "en-US,en;q=0.9",
         "Referer": referer,
     }
-    return await client.get(url, headers=headers)
+    return await client.get(url, headers=headers, timeout=timeout)
 
 
 def _pick(d: dict[str, Any], *keys: str) -> str:
@@ -166,10 +166,17 @@ def _fuel_to_engine(ft: str) -> str:
     return "gasoline"
 
 
+def _best_image_url(raw_url: str) -> str:
+    u = str(raw_url or "").strip()
+    if not u:
+        return ""
+    return re.sub(r"(_ful|_thb|_mid|_sm|_xs)\.(jpg|jpeg|png|webp)(\?.*)?$", r"_hd.\2\3", u, flags=re.I)
+
+
 async def _fetch_copart(client: httpx.AsyncClient, lot_id: str, domain: str) -> tuple[dict[str, Any] | None, str]:
     referer = f"https://www.{domain}/lot/{lot_id}"
     try:
-        resp = await _get(client, f"https://www.{domain}/public/data/lotdetails/solr/{lot_id}", referer)
+        resp = await _get(client, f"https://www.{domain}/public/data/lotdetails/solr/{lot_id}", referer, timeout=18.0)
     except httpx.HTTPError:
         return None, "error"
     if resp.status_code in (401, 403, 429):
@@ -186,20 +193,26 @@ async def _fetch_copart(client: httpx.AsyncClient, lot_id: str, domain: str) -> 
     region_code = "CAN" if domain.endswith(".ca") else "USA"
     images: list[str] = []
     try:
-        img_resp = await _get(client, f"https://www.{domain}/public/data/lotdetails/solr/lotImages/{lot_id}/{region_code}", referer)
+        img_resp = await _get(client, f"https://www.{domain}/public/data/lotdetails/solr/lotImages/{lot_id}/{region_code}", referer, timeout=12.0)
         if img_resp.status_code == 200:
             lists = ((img_resp.json().get("data") or {}).get("imagesList")) or {}
-            for key in ("FULL_IMAGE", "HIGH_RESOLUTION_IMAGE", "THUMBNAIL_IMAGE"):
+            for key in ("HIGH_RESOLUTION_IMAGE", "FULL_IMAGE", "THUMBNAIL_IMAGE"):
                 for item in lists.get(key) or []:
                     u = (item or {}).get("url") or (item or {}).get("link")
-                    if u and u not in images:
-                        images.append(u)
+                    best = _best_image_url(u)
+                    if best and best not in images:
+                        images.append(best)
+                    if u and str(u).strip() not in images:
+                        images.append(str(u).strip())
                 if images:
                     break
     except (httpx.HTTPError, ValueError):
         pass
     if not images and lot.get("tims"):
-        images.append(str(lot["tims"]))
+        best = _best_image_url(lot["tims"])
+        if best:
+            images.append(best)
+        images.append(str(lot["tims"]).strip())
 
     return {"lot": lot, "images": images}, ""
 
@@ -280,7 +293,7 @@ def _deep_find(node: Any, *names: str) -> Any:
 
 async def _fetch_iaai(client: httpx.AsyncClient, url: str) -> tuple[dict[str, Any] | None, str]:
     try:
-        resp = await _get(client, url, "https://www.iaai.com/")
+        resp = await _get(client, url, "https://www.iaai.com/", timeout=18.0)
     except httpx.HTTPError:
         return None, "error"
     if resp.status_code in (401, 403, 429):
