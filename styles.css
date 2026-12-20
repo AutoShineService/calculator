@@ -139,7 +139,6 @@ body {
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.15s ease;
   font-family: inherit;
 }
 
@@ -153,17 +152,12 @@ body {
 .btn-outline:hover,
 .btn-secondary:hover {
   background: var(--bg-soft);
-  border-color: #94a3b8;
 }
 
 .btn-dark {
   border: 1px solid #0f172a;
   background: #0f172a;
   color: #ffffff;
-}
-
-.btn-dark:hover {
-  background: #1e293b;
 }
 
 .page {
@@ -242,10 +236,6 @@ body {
   cursor: pointer;
 }
 
-.btn-scan:hover {
-  background: #1e293b;
-}
-
 .scan-status {
   margin-top: 8px;
   padding: 8px 12px;
@@ -297,7 +287,7 @@ body {
 
 .calc-grid {
   display: grid;
-  grid-template-columns: 370px 1fr;
+  grid-template-columns: 370px minmax(0, 1fr);
   gap: 16px;
   align-items: start;
 }
@@ -306,6 +296,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-width: 0;
 }
 
 .card {
@@ -314,6 +305,7 @@ body {
   border-radius: 12px;
   padding: 16px;
   box-shadow: var(--shadow-md);
+  min-width: 0;
 }
 
 .alert-card__header {
@@ -375,32 +367,32 @@ body {
   text-underline-offset: 2px;
 }
 
-.insurance-link:hover {
-  color: #166534;
-}
-
 .lot-gallery {
   margin-bottom: 12px;
 }
 
 .lot-photo-box {
   width: 100%;
-  height: 245px;
+  height: 235px;
   border-radius: 10px;
-  background: #0f172a;
+  background: var(--bg-soft);
   border: 1px solid var(--border);
   color: var(--text-muted);
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  position: relative;
   overflow: hidden;
   margin-bottom: 8px;
+}
+
+.lot-photo-box img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .lot-photo-empty {
   width: 100%;
   height: 100%;
-  background: #f8fafc;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -412,34 +404,29 @@ body {
   padding: 0 14px;
 }
 
+.lot-photo-empty[hidden] {
+  display: none;
+}
+
 .lot-photo-empty__icon {
   font-size: 24px;
 }
 
-.lot-photo-box img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  image-rendering: -webkit-optimize-contrast;
-  display: block;
-}
-
 .lot-thumbs {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
   width: 100%;
 }
 
 .lot-thumbs img {
   width: 100%;
-  height: 64px;
+  height: 62px;
   object-fit: cover;
   border-radius: 6px;
   border: 1.5px solid transparent;
   cursor: pointer;
   display: block;
-  transition: border-color 0.15s ease;
 }
 
 .lot-thumbs img:hover,
@@ -557,22 +544,24 @@ body {
   padding: 9px 12px;
   font-weight: 700;
   font-size: 12px;
+  flex-shrink: 0;
 }
 
 .input--vin {
   flex: 1;
+  min-width: 0;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 .fields-2 {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
 
 .fields-3 {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -580,6 +569,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  min-width: 0;
 }
 
 .field label {
@@ -607,6 +597,7 @@ body {
 
 .input {
   width: 100%;
+  min-width: 0;
   padding: 9px 11px;
   border: 1px solid var(--border-strong);
   border-radius: 8px;
@@ -621,7 +612,6 @@ body {
 .input:focus {
   outline: none;
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.12);
 }
 
 .input--highlight {
@@ -632,7 +622,7 @@ body {
 
 .body-grid {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -641,13 +631,13 @@ body {
   background: #ffffff;
   border-radius: 8px;
   padding: 9px 6px;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 3px;
   cursor: pointer;
   font-family: inherit;
-  transition: all 0.15s ease;
 }
 
 .body-btn:hover {
@@ -670,6 +660,9 @@ body {
   font-size: 11.5px;
   color: var(--text-main);
   text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
 }
 
 .body-btn__sub {
@@ -694,6 +687,7 @@ body {
   height: 16px;
   accent-color: #16a34a;
   cursor: pointer;
+  flex-shrink: 0;
 }
 
 .insurance-card__body {
@@ -765,7 +759,7 @@ body {
   }
 
   .body-grid {
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .topbar__inner {
