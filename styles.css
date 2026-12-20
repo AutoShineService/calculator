@@ -67,7 +67,7 @@ body {
   overflow: hidden;
   border: 2px solid #ffffff;
   box-shadow: 0 0 0 1.5px var(--border-strong), 0 4px 12px rgba(15, 23, 42, 0.12);
-  background: #0f172a;
+  background: #ffffff;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -77,7 +77,7 @@ body {
 .brand__logo {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   border-radius: 50%;
   display: block;
 }
@@ -685,6 +685,98 @@ body {
   color: #ffffff;
 }
 
+.lot-gallery {
+  margin-bottom: 14px;
+}
+
+.lot-gallery .lot-photo-box {
+  margin-bottom: 8px;
+}
+
+.lot-thumbs {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.lot-thumbs img {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.lot-thumbs img:hover {
+  border-color: var(--accent);
+}
+
+#lotWarnings:empty {
+  display: none;
+}
+
+#lotWarnings .doc-box {
+  margin-top: 10px;
+}
+
+.doc-box--danger {
+  background: var(--accent-soft);
+  border-left-color: var(--accent);
+}
+
+.lot-meta__row span {
+  flex-shrink: 0;
+}
+
+.lot-meta__row strong {
+  overflow-wrap: anywhere;
+}
+
+.field-hint {
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #92400e;
+}
+
+.share-group {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.btn-share {
+  border: 1px solid var(--border-strong);
+  background: #ffffff;
+  color: var(--text-main);
+  border-radius: 999px;
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.btn-share--tg:hover {
+  background: #e0f2fe;
+  border-color: #38bdf8;
+}
+
+.btn-share--wa:hover {
+  background: #dcfce7;
+  border-color: #4ade80;
+}
+
+.btn-share--vb:hover {
+  background: #ede9fe;
+  border-color: #a78bfa;
+}
+
+.btn-scan:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
 @media (max-width: 960px) {
   .calc-grid {
     grid-template-columns: 1fr;
@@ -692,6 +784,16 @@ body {
 
   .body-grid {
     grid-template-columns: repeat(3, 1fr);
+  }
+
+  .topbar__inner {
+    height: auto;
+    padding: 10px 0;
+    flex-wrap: wrap;
+  }
+
+  .topbar__nav {
+    flex-wrap: wrap;
   }
 }
 
@@ -719,58 +821,9 @@ body {
 @media print {
   .topbar,
   .scan-card,
-  .scan-status {
+  .scan-status,
+  .share-group,
+  .topbar__nav {
     display: none !important;
   }
-}
-/* ===== Галерея лоту ===== */
-.lot-gallery { margin-bottom: 14px; }
-.lot-gallery .lot-photo-box { margin-bottom: 8px; }
-.lot-thumbs {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 8px;
-}
-.lot-thumbs img {
-  width: 100%;
-  aspect-ratio: 4 / 3;
-  object-fit: cover;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  cursor: pointer;
-}
-.lot-thumbs img:hover { border-color: var(--accent); }
-
-/* ===== Динамічні дані лоту та попередження ===== */
-#lotWarnings:empty { display: none; }
-#lotWarnings .doc-box { margin-top: 10px; }
-.doc-box--danger { background: var(--accent-soft); border-left-color: var(--accent); }
-.lot-meta__row span { flex-shrink: 0; }
-.lot-meta__row strong { overflow-wrap: anywhere; }
-.field-hint { margin-top: 6px; font-size: 12px; font-weight: 600; color: #92400e; }
-
-/* ===== Поділитися ===== */
-.share-group { display: inline-flex; gap: 6px; }
-.btn-share {
-  border: 1px solid var(--border-strong);
-  background: #ffffff;
-  color: var(--text-main);
-  border-radius: 999px;
-  padding: 8px 12px;
-  font-size: 12px;
-  font-weight: 600;
-  font-family: inherit;
-  cursor: pointer;
-}
-.btn-share--tg:hover { background: #e0f2fe; border-color: #38bdf8; }
-.btn-share--wa:hover { background: #dcfce7; border-color: #4ade80; }
-.btn-share--vb:hover { background: #ede9fe; border-color: #a78bfa; }
-.btn-scan:disabled { opacity: 0.6; cursor: progress; }
-
-@media (max-width: 960px) {
-  .topbar__inner { height: auto; padding: 10px 0; flex-wrap: wrap; }
-  .topbar__nav { flex-wrap: wrap; }
-}
-@media print {
-  .share-group, .topbar__nav { display: none !important; }
 }
