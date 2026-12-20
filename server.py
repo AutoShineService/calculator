@@ -34,7 +34,7 @@ CA_PROVINCES = set("ON QC BC AB MB NS SK NB NL PE".split())
 KNOWN_STATES = US_STATES | CA_PROVINCES
 
 BAD_URL_PATTERNS = re.compile(
-    r"(^|/|_|-)(logo|icon|sprite|avatar|banner|badge|watermark|placeholder|blank|spacer|favicon)(/|_|-|\.|\?|$)",
+    r"(^|/|_|-)(logo|icon|sprite|avatar|banner|badge|watermark|placeholder|blank|spacer|favicon|thumb_blank|no-image|nophoto)(/|_|-|\.|\?|$)",
     re.I,
 )
 VIN_RE = re.compile(r"^[A-HJ-NPR-Z0-9]{17}$", re.I)
@@ -206,7 +206,7 @@ def _normalize_photo_candidate(raw: Any, base_url: str) -> str:
     path_lower = f"{parsed.netloc}{parsed.path}".lower()
     if BAD_URL_PATTERNS.search(path_lower):
         return ""
-    if re.search(r"\.(svg|gif|ico|mp4|webm|m3u8)(\?|$)", path_lower):
+    if re.search(r"\.(svg|gif|ico|mp4|webm|m3u8|php|html|htm)(\?|$)", path_lower):
         return ""
     return s
 
@@ -426,37 +426,55 @@ async def _fetch_iaai(client: httpx.AsyncClient, url: str) -> tuple[dict[str, An
     }, ""
 
 
-async def _search_vin_images(vin: str) -> list[str]:
+async def _search_vin_images(vin: str, extra_query: str = "") -> list[str]:
     found: list[str] = []
     headers = {
         "User-Agent": UA,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.9",
     }
+    queries = [vin]
+    if extra_query.strip():
+        queries.append(f"{vin} {extra_query.strip()}")
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=6.0), follow_redirects=True) as client:
-            for query_url, referer in (
-                (f"https://www.bing.com/images/search?q={quote(vin)}&form=HDRSC2", "https://www.bing.com/"),
-                (f"https://html.duckduckgo.com/html/?q={quote(vin)}", "https://html.duckduckgo.com/"),
-            ):
-                try:
-                    r = await client.get(query_url, headers={**headers, "Referer": referer})
-                except httpx.HTTPError:
-                    continue
-                if r.status_code != 200 or not r.text:
-                    continue
-                for raw_match in re.findall(r"https?://[^\s\"'<>\\]+?\.(?:jpg|jpeg|png|webp)(?:\?[^\s\"'<>\\]*)?", r.text, re.I):
-                    unescaped = unquote(raw_match.replace("\\/", "/"))
-                    norm = _normalize_photo_candidate(unescaped, referer)
-                    if not norm:
+            for q_str in queries:
+                for search_url, referer in (
+                    (f"https://www.bing.com/images/search?q={quote(q_str)}&form=HDRSC2", "https://www.bing.com/"),
+                    (f"https://html.duckduckgo.com/html/?q={quote(q_str)}", "https://html.duckduckgo.com/"),
+                ):
+                    try:
+                        r = await client.get(search_url, headers={**headers, "Referer": referer})
+                    except httpx.HTTPError:
                         continue
-                    host_l = urlparse(norm).netloc.lower()
-                    if any(skip in host_l for skip in ("bing.com", "microsoft.com", "duckduckgo.com", "gstatic.com", "doubleclick")):
+                    if r.status_code != 200 or not r.text:
                         continue
-                    if norm not in found:
-                        found.append(norm)
-                    if len(found) >= 12:
-                        return found
+                    for raw_match in re.findall(
+                        r"https?://[^\s\"'<>\\]+?\.(?:jpg|jpeg|png|webp)(?:\?[^\s\"'<>\\]*)?",
+                        r.text,
+                        re.I,
+                    ):
+                        unescaped = unquote(raw_match.replace("\\/", "/"))
+                        norm = _normalize_photo_candidate(unescaped, referer)
+                        if not norm:
+                            continue
+                        host_l = urlparse(norm).netloc.lower()
+                        if any(
+                            skip in host_l
+                            for skip in (
+                                "bing.com",
+                                "microsoft.com",
+                                "duckduckgo.com",
+                                "gstatic.com",
+                                "doubleclick",
+                                "w3.org",
+                            )
+                        ):
+                            continue
+                        if norm not in found:
+                            found.append(norm)
+                        if len(found) >= 16:
+                            return found
     except Exception:
         pass
     return found
@@ -468,15 +486,16 @@ async def health() -> dict[str, str]:
 
 
 @app.get("/api/vin-photos")
-async def vin_photos(vin: str) -> dict[str, Any]:
+async def vin_photos(vin: str, q: str = "") -> dict[str, Any]:
     clean_vin = (vin or "").strip().upper()
     if not VIN_RE.fullmatch(clean_vin):
         raise HTTPException(status_code=400, detail="bad vin")
-    cache_key = f"VIN_PHOTOS:{clean_vin}"
+    clean_q = (q or "").strip()[:80]
+    cache_key = f"VIN_PHOTOS:{clean_vin}:{clean_q.lower()}"
     cached = _cache_get(cache_key)
     if isinstance(cached, list):
         return {"vin": clean_vin, "images": cached}
-    images = await _search_vin_images(clean_vin)
+    images = await _search_vin_images(clean_vin, clean_q)
     _cache_put(cache_key, images)
     return {"vin": clean_vin, "images": images}
 
@@ -487,7 +506,7 @@ async def proxy_image(url: str) -> Response:
     parsed = urlparse(u)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise HTTPException(status_code=400, detail="bad url")
-    referer = f"https://www.{parsed.netloc.lower().removeprefix('www.')}/"
+    referer = f"https://{parsed.netloc.lower()}/"
     candidates = [u]
     orig = re.sub(r"_hd\.(jpg|jpeg|png|webp)(\?.*)?$", r"_ful.\1\2", u, flags=re.I)
     if orig not in candidates:
@@ -504,11 +523,15 @@ async def proxy_image(url: str) -> Response:
         async with _client() as client:
             for cand in candidates:
                 resp = await client.get(cand, headers=headers, timeout=15.0)
-                if resp.status_code == 200 and resp.content and len(resp.content) > 64:
+                if resp.status_code == 200 and resp.content and len(resp.content) > 256:
                     ct = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip().lower()
                     if not ct.startswith("image/"):
                         ct = "image/jpeg"
-                    return Response(content=resp.content, media_type=ct, headers={"Cache-Control": "public, max-age=3600"})
+                    return Response(
+                        content=resp.content,
+                        media_type=ct,
+                        headers={"Cache-Control": "public, max-age=3600"},
+                    )
     except httpx.HTTPError:
         raise HTTPException(status_code=502, detail="image fetch error")
     raise HTTPException(status_code=502, detail="image unavailable")
