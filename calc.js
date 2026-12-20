@@ -2,7 +2,7 @@
   "use strict";
 
   const PRICING = {
-    insurance: 75,
+    insurance: 450,
     defaultDelivery: 1600,
     auctionFee: { min: 240, percent: 0.085 },
     duty: 0.10,
