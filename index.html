@@ -30,6 +30,11 @@
 
       <nav class="topbar__nav">
         <a href="#calc-app" class="nav-pill nav-pill--active">Калькулятор</a>
+        <span class="share-group" aria-label="Поділитися результатом">
+          <button type="button" id="shareTelegram" class="btn-share btn-share--tg" title="Поділитися в Telegram">Telegram</button>
+          <button type="button" id="shareWhatsapp" class="btn-share btn-share--wa" title="Поділитися у WhatsApp">WhatsApp</button>
+          <button type="button" id="shareViber" class="btn-share btn-share--vb" title="Поділитися у Viber">Viber</button>
+        </span>
         <button type="button" id="copyEstimateBtn" class="btn-outline">Копіювати кошторис</button>
         <button type="button" id="printPdfBtn" class="btn-dark">Зберегти PDF</button>
       </nav>
@@ -45,7 +50,7 @@
             type="url"
             id="lotUrlInput"
             class="scan-bar__input"
-            placeholder="Вставте посилання на лот Copart, IAAI або каталог (напр. https://www.copart.com/lot/40166173)"
+            placeholder="Посилання на лот Copart / IAAI, номер лоту або VIN (напр. https://www.copart.com/lot/40166173)"
           />
           <button type="button" id="clearUrlBtn" class="scan-bar__clear" title="Очистити">✕</button>
         </div>
@@ -104,7 +109,7 @@
                   rel="noopener noreferrer"
                   class="insurance-link"
                 >
-                  <strong>Обов'язкове страхування — 450 $ ↗</strong>
+                  <strong>Страхування по фото з аукціону — <span class="js-insurance">75</span> $ ↗</strong>
                 </a>: покриває ремонт можливих пошкоджень під час транспортування.
               </div>
             </div>
@@ -112,12 +117,15 @@
         </div>
 
         <div class="card lot-card">
-          <div class="lot-photo-box" id="lotPhotoBox">
-            <img id="lotPhotoImg" alt="Фото лоту" hidden />
-            <div id="lotPhotoPlaceholder" class="lot-photo-empty">
-              <span class="lot-photo-empty__icon">🚘</span>
-              <span>Фото лоту з'явиться після сканування</span>
+          <div class="lot-gallery" id="lotGallery">
+            <div class="lot-photo-box" id="lotPhotoBox">
+              <img id="lotPhotoImg" alt="Фото лоту" referrerpolicy="no-referrer" hidden />
+              <div id="lotPhotoPlaceholder" class="lot-photo-empty">
+                <span class="lot-photo-empty__icon">🚘</span>
+                <span>Фото лоту з'явиться після сканування</span>
+              </div>
             </div>
+            <div class="lot-thumbs" id="lotThumbs" hidden></div>
           </div>
 
           <div class="lot-title" id="lotTitleDisplay">Ручний розрахунок автомобіля</div>
@@ -143,7 +151,10 @@
               <span>Маршрут по Україні</span>
               <strong>Клайпеда → Львів → Харків</strong>
             </div>
+            <div id="lotDetails"></div>
           </div>
+
+          <div id="lotWarnings"></div>
 
           <div class="doc-box">
             <div class="doc-box__title">Примітка щодо документів</div>
@@ -169,7 +180,7 @@
         <div class="fields-2">
           <div class="field">
             <label for="yearInput">Рік випуску</label>
-            <input type="number" id="yearInput" class="input" value="2021" min="1990" max="2026" />
+            <input type="number" id="yearInput" class="input" value="2021" min="1990" />
             <small>Звіряйте рік випуску по фото шильдика на стійці</small>
           </div>
 
@@ -184,23 +195,6 @@
           <div class="field">
             <label for="stateSelect">Штат / Провінція аукціону</label>
             <select id="stateSelect" class="input">
-              <option value="">США — базовий ($1 650)</option>
-              <option value="NJ">NJ — New Jersey ($1 450)</option>
-              <option value="NY">NY — New York ($1 480)</option>
-              <option value="PA">PA — Pennsylvania ($1 520)</option>
-              <option value="GA">GA — Georgia ($1 520)</option>
-              <option value="FL">FL — Florida ($1 540)</option>
-              <option value="NC">NC — North Carolina ($1 560)</option>
-              <option value="TX">TX — Texas ($1 620)</option>
-              <option value="OH">OH — Ohio ($1 620)</option>
-              <option value="IL">IL — Illinois ($1 680)</option>
-              <option value="CA">CA — California ($1 760)</option>
-              <option value="AZ">AZ — Arizona ($1 820)</option>
-              <option value="CO">CO — Colorado ($1 880)</option>
-              <option value="WA">WA — Washington ($1 880)</option>
-              <option value="ON">ON — Ontario, Canada ($1 750)</option>
-              <option value="QC">QC — Quebec, Canada ($1 780)</option>
-              <option value="BC">BC — British Columbia, Canada ($2 050)</option>
             </select>
           </div>
 
@@ -257,6 +251,7 @@
               <span class="body-btn__sub">×2</span>
             </button>
           </div>
+          <small id="bodyHint" class="field-hint" hidden></small>
         </div>
 
         <div class="insurance-card">
@@ -267,7 +262,7 @@
               target="_blank"
               rel="noopener noreferrer"
               class="insurance-card__title insurance-link"
-            >Обов'язкове страхування — 450 $ (відкрити умови ↗)</a>
+            >Страхування по фото з аукціону (<span class="js-insurance">75</span> $) — умови страхування ↗</a>
             <span class="insurance-card__desc">Ремонт пошкоджень при доставці виконується за рахунок цього страхування</span>
           </div>
         </div>
@@ -281,49 +276,49 @@
         <div class="fields-2">
           <div class="field">
             <label for="storageInput">Орієнтовна стоянка в Клайпеді ($)</label>
-            <input type="number" id="storageInput" class="input" value="0" min="0" step="10" />
+            <input type="number" id="storageInput" class="input" value="20" min="0" step="10" />
           </div>
 
           <div class="field">
             <label for="expeditionInput">Експедиція ($)</label>
-            <input type="number" id="expeditionInput" class="input" value="250" min="0" step="10" />
+            <input type="number" id="expeditionInput" class="input" value="320" min="0" step="10" />
           </div>
         </div>
 
         <div class="fields-2">
           <div class="field">
             <label for="towKlaipedaLvivInput">Евакуатор Клайпеда — Львів ($)</label>
-            <input type="number" id="towKlaipedaLvivInput" class="input" value="850" min="0" step="10" />
+            <input type="number" id="towKlaipedaLvivInput" class="input" value="710" min="0" step="10" />
           </div>
 
           <div class="field">
             <label for="lvivKharkivInput">Доставка авто Львів — Харків ($)</label>
-            <input type="number" id="lvivKharkivInput" class="input" value="600" min="0" step="10" />
+            <input type="number" id="lvivKharkivInput" class="input" value="0" min="0" step="10" />
           </div>
         </div>
 
         <div class="fields-2">
           <div class="field">
-            <label for="customsInput">Розмитнення у 2026 році ($)</label>
+            <label for="customsInput">Розмитнення у <span class="js-year">2026</span> році ($)</label>
             <input type="number" id="customsInput" class="input" value="0" min="0" step="10" />
             <small id="customsHint">Мито + акциз + ПДВ розраховуються автоматично</small>
           </div>
 
           <div class="field">
             <label for="certInput">Сертифікація (середня) ($)</label>
-            <input type="number" id="certInput" class="input" value="200" min="0" step="10" />
+            <input type="number" id="certInput" class="input" value="160" min="0" step="10" />
           </div>
         </div>
 
         <div class="fields-2">
           <div class="field">
             <label for="pfInput">Плата до Пенсійного фонду ($)</label>
-            <input type="number" id="pfInput" class="input" value="0" min="0" step="10" />
+            <input type="number" id="pfInput" class="input" value="79" min="0" step="10" />
           </div>
 
           <div class="field">
             <label for="serviceInput">Послуги компанії ($)</label>
-            <input type="number" id="serviceInput" class="input" value="500" min="0" step="10" />
+            <input type="number" id="serviceInput" class="input" value="0" min="0" step="10" />
           </div>
         </div>
 
@@ -343,13 +338,14 @@
           <div class="summary-breakdown" id="summaryBreakdown"></div>
           <div class="total-box">
             <div class="total-box__label">Загальна вартість під ключ</div>
-            <div class="total-box__value" id="totalCostDisplay">450$</div>
+            <div class="total-box__value" id="totalCostDisplay">0$</div>
           </div>
         </div>
       </section>
     </div>
   </main>
 
+  <script src="./calc.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>
