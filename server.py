@@ -4,7 +4,7 @@ import re
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urljoin, urlparse
 
 import httpx
 from bs4 import BeautifulSoup
@@ -34,7 +34,7 @@ CA_PROVINCES = set("ON QC BC AB MB NS SK NB NL PE".split())
 KNOWN_STATES = US_STATES | CA_PROVINCES
 
 BAD_URL_PATTERNS = re.compile(
-    r"(logo|icon|sprite|avatar|banner|badge|watermark|placeholder|blank|spacer|whe|wheel|report|autocheck|carfax|favicon)",
+    r"(^|/|_|-)(logo|icon|sprite|avatar|banner|badge|watermark|placeholder|blank|spacer|favicon)(/|_|-|\.|\?|$)",
     re.I,
 )
 
@@ -171,48 +171,88 @@ def _fuel_to_engine(ft: str) -> str:
     return "gasoline"
 
 
-def _is_valid_vehicle_photo(u: str) -> bool:
-    if not u.startswith(("http://", "https://")):
-        return False
-    parsed = urlparse(u)
+def _normalize_photo_candidate(raw: Any, base_url: str) -> str:
+    if not isinstance(raw, str):
+        return ""
+    s = raw.strip()
+    if not s:
+        return ""
+    if s.startswith("//"):
+        s = f"https:{s}"
+    elif s.startswith("/") and not s.startswith("//"):
+        s = urljoin(base_url, s)
+    if not s.startswith(("http://", "https://")):
+        return ""
+    parsed = urlparse(s)
     path_lower = f"{parsed.netloc}{parsed.path}".lower()
     if BAD_URL_PATTERNS.search(path_lower):
-        return False
-    if re.search(r"\.(svg|gif|ico)(\?|$)", path_lower):
-        return False
-    return True
-
-
-def _best_image_url(raw_url: str) -> str:
-    u = str(raw_url or "").strip()
-    if not _is_valid_vehicle_photo(u):
         return ""
+    if re.search(r"\.(svg|gif|ico)(\?|$)", path_lower):
+        return ""
+    has_img_ext = bool(re.search(r"\.(jpg|jpeg|png|webp)(\?|$)", path_lower))
+    is_media_host = any(h in parsed.netloc.lower() for h in ("copart", "iaai", "vis.", "cs.", "images."))
+    if not (has_img_ext or is_media_host):
+        return ""
+    return s
+
+
+def _best_image_url(u: str) -> str:
     return re.sub(r"(_ful|_thb|_mid|_sm|_xs)\.(jpg|jpeg|png|webp)(\?.*)?$", r"_hd.\2\3", u, flags=re.I)
 
 
-def _extract_image_list(lists: dict[str, Any]) -> list[str]:
-    ordered: list[str] = []
-    for key in ("HIGH_RESOLUTION_IMAGE", "FULL_IMAGE", "THUMBNAIL_IMAGE"):
-        for item in lists.get(key) or []:
+def _collect_from_images_list(lists: dict[str, Any], base_url: str) -> list[str]:
+    out: list[str] = []
+    priority_keys = [k for k in lists.keys() if re.search(r"high|full|lot|image|thumb", k, re.I)]
+    other_keys = [k for k in lists.keys() if k not in priority_keys]
+
+    for key in priority_keys + other_keys:
+        val = lists.get(key)
+        items = val if isinstance(val, list) else [val]
+        for item in items:
             raw = ""
             if isinstance(item, dict):
-                raw = str(item.get("url") or item.get("link") or item.get("fullUrl") or item.get("imageUrl") or "").strip()
+                for fk in ("url", "link", "fullUrl", "imageUrl", "hdUrl", "src"):
+                    if isinstance(item.get(fk), str) and item.get(fk).strip():
+                        raw = item[fk].strip()
+                        break
             elif isinstance(item, str):
                 raw = item.strip()
-            best = _best_image_url(raw)
-            if best and best not in ordered:
-                ordered.append(best)
-            elif raw and _is_valid_vehicle_photo(raw) and raw not in ordered:
-                ordered.append(raw)
-        if ordered:
+            norm = _normalize_photo_candidate(raw, base_url)
+            if not norm:
+                continue
+            hd = _best_image_url(norm)
+            if hd not in out:
+                out.append(hd)
+            elif norm not in out:
+                out.append(norm)
+        if out and re.search(r"high|full", key, re.I):
             break
-    return ordered
+    return out
+
+
+def _collect_from_lot_fields(lot: dict[str, Any], base_url: str) -> list[str]:
+    out: list[str] = []
+    stack: list[Any] = [lot]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, str):
+            norm = _normalize_photo_candidate(cur, base_url)
+            if norm:
+                hd = _best_image_url(norm)
+                if hd not in out:
+                    out.append(hd)
+        elif isinstance(cur, list):
+            stack.extend(cur)
+        elif isinstance(cur, dict):
+            stack.extend(cur.values())
+    return out
 
 
 async def _fetch_copart(client: httpx.AsyncClient, lot_id: str, domain: str) -> tuple[dict[str, Any] | None, str]:
-    referer = f"https://www.{domain}/lot/{lot_id}"
+    base_url = f"https://www.{domain}"
+    referer = f"{base_url}/lot/{lot_id}"
     try:
-        resp = await _get(client, f"https://www.{domain}/public/data/lotdetails/solr/{lot_id}", referer, timeout=18.0)
+        resp = await _get(client, f"{base_url}/public/data/lotdetails/solr/{lot_id}", referer, timeout=18.0)
     except httpx.HTTPError:
         return None, "error"
     if resp.status_code in (401, 403, 429):
@@ -226,24 +266,21 @@ async def _fetch_copart(client: httpx.AsyncClient, lot_id: str, domain: str) -> 
     if not lot:
         return None, "not_found"
 
-    region_code = "CAN" if domain.endswith(".ca") else "USA"
     images: list[str] = []
-    try:
-        img_resp = await _get(client, f"https://www.{domain}/public/data/lotdetails/solr/lotImages/{lot_id}/{region_code}", referer, timeout=14.0)
-        if img_resp.status_code == 200:
-            lists = ((img_resp.json().get("data") or {}).get("imagesList")) or {}
-            if isinstance(lists, dict):
-                images = _extract_image_list(lists)
-    except (httpx.HTTPError, ValueError):
-        pass
+    for region_code in (("CAN", "USA") if domain.endswith(".ca") else ("USA", "CAN")):
+        try:
+            img_resp = await _get(client, f"{base_url}/public/data/lotdetails/solr/lotImages/{lot_id}/{region_code}", referer, timeout=14.0)
+            if img_resp.status_code == 200:
+                lists = ((img_resp.json().get("data") or {}).get("imagesList")) or {}
+                if isinstance(lists, dict):
+                    images = _collect_from_images_list(lists, base_url)
+                if images:
+                    break
+        except (httpx.HTTPError, ValueError):
+            continue
 
     if not images and isinstance(lot, dict):
-        fallback_raw = str(lot.get("tims") or lot.get("tmi") or "").strip()
-        best = _best_image_url(fallback_raw)
-        if best:
-            images.append(best)
-        elif fallback_raw and _is_valid_vehicle_photo(fallback_raw):
-            images.append(fallback_raw)
+        images = _collect_from_lot_fields(lot, base_url)
 
     return {"lot": lot, "images": images[:12]}, ""
 
@@ -345,7 +382,8 @@ async def _fetch_iaai(client: httpx.AsyncClient, url: str) -> tuple[dict[str, An
     year = _deep_find(data, "Year")
     og_img = soup.find("meta", property="og:image")
     raw_og = str(og_img["content"]).strip() if og_img and og_img.get("content") else ""
-    images = [_best_image_url(raw_og) or raw_og] if _is_valid_vehicle_photo(raw_og) else []
+    norm_og = _normalize_photo_candidate(raw_og, "https://www.iaai.com")
+    images = [_best_image_url(norm_og)] if norm_og else []
     make, model = str(_deep_find(data, "Make") or ""), str(_deep_find(data, "Model") or "")
     return {
         "auction": "IAAI",
@@ -449,3 +487,4 @@ else:
     @app.get("/")
     async def root() -> dict[str, str]:
         return {"service": "AutoShine Import API", "docs": "/docs"}
+
