@@ -9,5 +9,5 @@ services:
     envVars:
       - key: ALLOWED_ORIGINS
         value: https://autoshineservice.github.io
-      - key: SCRAPER_API_KEY   # без проксі Copart блокує IP Render
+      - key: SCRAPER_API_KEY
         sync: false
