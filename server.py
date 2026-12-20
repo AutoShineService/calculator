@@ -83,12 +83,22 @@ def _extract_lot_info_from_url(url: str) -> dict[str, Any]:
         auction = "Auction"
     domain = "copart.ca" if host.endswith("copart.ca") else "copart.com"
 
-    m = re.search(r"/lot/(\d+)", path) or re.search(r"/VehicleDetail/(\d+)", path, re.I) or re.search(r"(\d{7,10})", path)
+    m = (
+        re.search(r"/lot/(\d+)", path)
+        or re.search(r"/VehicleDetail/(\d+)", path, re.I)
+        or re.search(r"(\d{7,10})", path)
+    )
     lot_number = m.group(1) if m else ""
 
     ignored = {"lot", "vehicledetail", "catalog", "cars", "auto"}
-    slugs = [p for p in path.split("/") if p and not re.fullmatch(r"\d+(~\w+)?", p) and p.lower() not in ignored]
-    words = re.sub(r"\.html?$", "", slugs[-1], flags=re.I).replace("_", "-").split("-") if slugs else []
+    slugs = [
+        p for p in path.split("/") if p and not re.fullmatch(r"\d+(~\w+)?", p) and p.lower() not in ignored
+    ]
+    words = (
+        re.sub(r"\.html?$", "", slugs[-1], flags=re.I).replace("_", "-").split("-")
+        if slugs
+        else []
+    )
     words = [w for w in words if w]
 
     year = None
@@ -118,7 +128,10 @@ def _extract_lot_info_from_url(url: str) -> dict[str, Any]:
 
 
 def _client() -> httpx.AsyncClient:
-    kwargs: dict[str, Any] = {"timeout": httpx.Timeout(18.0, connect=8.0), "follow_redirects": True}
+    kwargs: dict[str, Any] = {
+        "timeout": httpx.Timeout(18.0, connect=8.0),
+        "follow_redirects": True,
+    }
     if PROXY_URL:
         kwargs["proxy"] = PROXY_URL
     return httpx.AsyncClient(**kwargs)
@@ -126,7 +139,10 @@ def _client() -> httpx.AsyncClient:
 
 async def _get(client: httpx.AsyncClient, url: str, referer: str, timeout: float = 18.0) -> httpx.Response:
     if SCRAPER_API_KEY:
-        wrapped = f"https://api.scraperapi.com/?api_key={SCRAPER_API_KEY}&url={quote(url, safe='')}&{SCRAPER_PARAMS}"
+        wrapped = (
+            f"https://api.scraperapi.com/?api_key={SCRAPER_API_KEY}"
+            f"&url={quote(url, safe='')}&{SCRAPER_PARAMS}"
+        )
         return await client.get(wrapped, timeout=max(timeout, 22.0))
     headers = {
         "User-Agent": UA,
@@ -184,20 +200,23 @@ def _normalize_photo_candidate(raw: Any, base_url: str) -> str:
     if not s.startswith(("http://", "https://")):
         return ""
     parsed = urlparse(s)
+    if not parsed.netloc:
+        return ""
     path_lower = f"{parsed.netloc}{parsed.path}".lower()
     if BAD_URL_PATTERNS.search(path_lower):
         return ""
-    if re.search(r"\.(svg|gif|ico)(\?|$)", path_lower):
-        return ""
-    has_img_ext = bool(re.search(r"\.(jpg|jpeg|png|webp)(\?|$)", path_lower))
-    is_media_host = any(h in parsed.netloc.lower() for h in ("copart", "iaai", "vis.", "cs.", "images."))
-    if not (has_img_ext or is_media_host):
+    if re.search(r"\.(svg|gif|ico|mp4|webm|m3u8)(\?|$)", path_lower):
         return ""
     return s
 
 
 def _best_image_url(u: str) -> str:
-    return re.sub(r"(_ful|_thb|_mid|_sm|_xs)\.(jpg|jpeg|png|webp)(\?.*)?$", r"_hd.\2\3", u, flags=re.I)
+    return re.sub(
+        r"(_ful|_thb|_mid|_sm|_xs)\.(jpg|jpeg|png|webp)(\?.*)?$",
+        r"_hd.\2\3",
+        u,
+        flags=re.I,
+    )
 
 
 def _collect_from_images_list(lists: dict[str, Any], base_url: str) -> list[str]:
@@ -211,7 +230,7 @@ def _collect_from_images_list(lists: dict[str, Any], base_url: str) -> list[str]
         for item in items:
             raw = ""
             if isinstance(item, dict):
-                for fk in ("url", "link", "fullUrl", "imageUrl", "hdUrl", "src"):
+                for fk in ("url", "link", "fullUrl", "imageUrl", "hdUrl", "src", "path"):
                     if isinstance(item.get(fk), str) and item.get(fk).strip():
                         raw = item[fk].strip()
                         break
@@ -223,7 +242,7 @@ def _collect_from_images_list(lists: dict[str, Any], base_url: str) -> list[str]
             hd = _best_image_url(norm)
             if hd not in out:
                 out.append(hd)
-            elif norm not in out:
+            if norm not in out and len(out) < 24:
                 out.append(norm)
         if out and re.search(r"high|full", key, re.I):
             break
@@ -237,7 +256,7 @@ def _collect_from_lot_fields(lot: dict[str, Any], base_url: str) -> list[str]:
         cur = stack.pop()
         if isinstance(cur, str):
             norm = _normalize_photo_candidate(cur, base_url)
-            if norm:
+            if norm and re.search(r"\.(jpg|jpeg|png|webp)(\?|$)|cs\.copart|vis\.copart|images\.copart|iaai", norm, re.I):
                 hd = _best_image_url(norm)
                 if hd not in out:
                     out.append(hd)
@@ -269,7 +288,12 @@ async def _fetch_copart(client: httpx.AsyncClient, lot_id: str, domain: str) -> 
     images: list[str] = []
     for region_code in (("CAN", "USA") if domain.endswith(".ca") else ("USA", "CAN")):
         try:
-            img_resp = await _get(client, f"{base_url}/public/data/lotdetails/solr/lotImages/{lot_id}/{region_code}", referer, timeout=14.0)
+            img_resp = await _get(
+                client,
+                f"{base_url}/public/data/lotdetails/solr/lotImages/{lot_id}/{region_code}",
+                referer,
+                timeout=14.0,
+            )
             if img_resp.status_code == 200:
                 lists = ((img_resp.json().get("data") or {}).get("imagesList")) or {}
                 if isinstance(lists, dict):
@@ -409,9 +433,6 @@ async def proxy_image(url: str) -> Response:
     parsed = urlparse(u)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise HTTPException(status_code=400, detail="bad url")
-    allowed_hosts = ("copart.com", "copart.ca", "iaai.com", "iaaistatic.com")
-    if not any(parsed.netloc.lower() == h or parsed.netloc.lower().endswith(f".{h}") for h in allowed_hosts):
-        raise HTTPException(status_code=403, detail="host not allowed")
     referer = f"https://www.{parsed.netloc.lower().removeprefix('www.')}/"
     try:
         async with _client() as client:
@@ -425,6 +446,8 @@ async def proxy_image(url: str) -> Response:
     if resp.status_code != 200 or not resp.content:
         raise HTTPException(status_code=502, detail="image unavailable")
     content_type = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip()
+    if not content_type.startswith("image/"):
+        content_type = "image/jpeg"
     return Response(content=resp.content, media_type=content_type, headers={"Cache-Control": "public, max-age=3600"})
 
 
@@ -472,7 +495,11 @@ async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
             result["parsed_ok"] = bool(fetched.get("vin") or fetched.get("bid") or fetched.get("images"))
 
     if result["parsed_ok"]:
-        result["message"] = "Дані лоту підтягнуто автоматично."
+        result["message"] = (
+            "Дані лоту підтягнуто автоматично."
+            if result["images"]
+            else "Дані лоту підтягнуто, але аукціон не повернув фото."
+        )
     else:
         result["message"] = {
             "blocked": "Аукціон заблокував запит з IP сервера. Підключіть проксі (SCRAPER_API_KEY або PROXY_URL) — інакше дані лоту не отримати; тимчасово введіть VIN і ставку вручну.",
