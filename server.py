@@ -10,7 +10,7 @@ import httpx
 from bs4 import BeautifulSoup
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -403,6 +403,31 @@ async def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+@app.get("/api/proxy-image")
+async def proxy_image(url: str) -> Response:
+    u = (url or "").strip()
+    parsed = urlparse(u)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise HTTPException(status_code=400, detail="bad url")
+    allowed_hosts = ("copart.com", "copart.ca", "iaai.com", "iaaistatic.com")
+    if not any(parsed.netloc.lower() == h or parsed.netloc.lower().endswith(f".{h}") for h in allowed_hosts):
+        raise HTTPException(status_code=403, detail="host not allowed")
+    referer = f"https://www.{parsed.netloc.lower().removeprefix('www.')}/"
+    try:
+        async with _client() as client:
+            resp = await client.get(
+                u,
+                headers={"User-Agent": UA, "Referer": referer, "Accept": "image/avif,image/webp,image/*,*/*;q=0.8"},
+                timeout=15.0,
+            )
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="image fetch error")
+    if resp.status_code != 200 or not resp.content:
+        raise HTTPException(status_code=502, detail="image unavailable")
+    content_type = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip()
+    return Response(content=resp.content, media_type=content_type, headers={"Cache-Control": "public, max-age=3600"})
+
+
 @app.post("/api/scan-lot")
 async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
     url = (payload.url or "").strip()
@@ -487,4 +512,3 @@ else:
     @app.get("/")
     async def root() -> dict[str, str]:
         return {"service": "AutoShine Import API", "docs": "/docs"}
-
