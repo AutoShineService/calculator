@@ -1,16 +1,9 @@
 "use strict";
 
-/* ============ НАЛАШТУВАННЯ ============
- * GitHub Pages — статичний хостинг: server.py там запустити неможливо.
- * Розгорніть server.py на Render і впишіть його адресу (без слеша в кінці):
- *   const RENDER_API_BASE = "https://ваш-сервіс.onrender.com";
- * Локально (uvicorn server:app) залиште порожнім — використається той самий домен.
- */
-const RENDER_API_BASE = "";
-const IS_STATIC_HOST = /github\.io$/i.test(location.hostname);
+const RENDER_API_BASE = "https://autoshine-calc-api.onrender.com";
 const SCAN_API_URL = RENDER_API_BASE
-  ? `${RENDER_API_BASE.replace(/\/$/, "")}/api/scan-lot`
-  : IS_STATIC_HOST ? "" : "/api/scan-lot";
+  ? `${RENDER_API_BASE.replace(/\/+$/, "")}/api/scan-lot`
+  : "/api/scan-lot";
 
 const { PRICING, STATES, STATE_MAP, auctionFee, deliveryCost, customs, tempSurcharge, sumTotal } = window.AutoShineCalc;
 
@@ -36,50 +29,66 @@ let lastBreakdown = [];
 let scanToken = 0;
 const known = { volume: false, fuel: false, year: false };
 
-/* ============ УТИЛІТИ ============ */
 function num(input, fallback = 0) {
   const v = parseFloat(input?.value);
   return Number.isFinite(v) && v >= 0 ? v : fallback;
 }
+
 function fmt(amount) {
   return `${Math.round(amount).toLocaleString("uk-UA").replace(/\u00a0/g, " ")}$`;
 }
+
 function setStatus(text, isError = false) {
   els.scanStatus.hidden = !text;
   els.scanStatus.textContent = text || "";
   els.scanStatus.style.color = isError ? "#b91c1c" : "";
 }
-function isVin(s) { return /^[A-HJ-NPR-Z0-9]{17}$/i.test((s || "").trim()); }
+
+function isVin(s) {
+  return /^[A-HJ-NPR-Z0-9]{17}$/i.test((s || "").trim());
+}
+
 function normalizeVolume(v) {
   const n = parseFloat(v);
   if (!Number.isFinite(n) || n <= 0) return 0;
-  return n > 20 ? Math.round(n / 100) / 10 : n; // 1500 см³ -> 1.5 л
+  return n > 20 ? Math.round(n / 100) / 10 : n;
 }
+
 function el(tag, cls, text) {
   const node = document.createElement(tag);
   if (cls) node.className = cls;
-  if (text !== undefined) node.textContent = text; // textContent: дані з аукціону не потрапляють у HTML
+  if (text !== undefined) node.textContent = text;
   return node;
 }
 
-/* ============ ІНІЦІАЛІЗАЦІЯ ПОЛІВ ============ */
 function initStaticUi() {
+  const nowYear = new Date().getFullYear();
   const baseOpt = new Option(`США — базовий (${fmt(PRICING.defaultDelivery)})`, "");
   els.stateSelect.append(baseOpt);
   STATES.forEach(([code, name, price, region]) => {
     const suffix = region === "CA" ? ", Canada" : "";
     els.stateSelect.append(new Option(`${code} — ${name}${suffix} (${fmt(price)})`, code));
   });
-  const maxYear = new Date().getFullYear() + 1;
-  els.yearInput.max = String(maxYear);
+  els.yearInput.max = String(nowYear + 1);
+  els.yearInput.value = String(nowYear + PRICING.defaults.yearOffset);
+  els.volumeInput.value = PRICING.defaults.volume.toFixed(1);
+  els.deliveryKlaipedaInput.value = String(PRICING.defaultDelivery);
+  els.storageInput.value = String(PRICING.defaults.storage);
+  els.expeditionInput.value = String(PRICING.defaults.expedition);
+  els.towKlaipedaLvivInput.value = String(PRICING.defaults.towKlaipedaLviv);
+  els.lvivKharkivInput.value = String(PRICING.defaults.lvivKharkiv);
+  els.certInput.value = String(PRICING.defaults.cert);
+  els.pfInput.value = String(PRICING.defaults.pf);
+  els.serviceInput.value = String(PRICING.defaults.service);
+  els.extraSurchargeInput.value = String(PRICING.defaults.extra);
+
   document.querySelectorAll(".js-insurance").forEach((n) => (n.textContent = String(PRICING.insurance)));
-  document.querySelectorAll(".js-year").forEach((n) => (n.textContent = String(new Date().getFullYear())));
+  document.querySelectorAll(".js-year").forEach((n) => (n.textContent = String(nowYear)));
 }
 
-/* ============ РОЗРАХУНОК ============ */
 function recalculate() {
   const nowYear = new Date().getFullYear();
-  const year = Math.round(num(els.yearInput, nowYear - 4));
+  const year = Math.round(num(els.yearInput, nowYear + PRICING.defaults.yearOffset));
   const bid = num(els.bidInput, 0);
   const state = els.stateSelect.value;
   const engine = els.engineSelect.value;
@@ -135,7 +144,6 @@ function recalculate() {
   els.summaryBreakdown.textContent = lastBreakdown.map(([l, a]) => `${l}: ${fmt(a)}`).join(" · ");
 }
 
-/* ============ ПАРСИНГ ПОСИЛАННЯ (працює без бекенду) ============ */
 function parseLotUrl(rawUrl) {
   const out = { lot_number: "", title: "", year: null, state: "" };
   let url;
@@ -149,9 +157,11 @@ function parseLotUrl(rawUrl) {
   const yi = words.findIndex((w) => /^(19|20)\d{2}$/.test(w));
   if (yi >= 0) out.year = parseInt(words[yi], 10);
 
-  // штат: останній двобуквений токен зі списку, за яким іде місто
   for (let i = words.length - 2; i > Math.max(yi, 0); i--) {
-    if (STATE_MAP[words[i].toUpperCase()] && words[i].length === 2) { out.state = words[i].toUpperCase(); break; }
+    if (STATE_MAP[words[i].toUpperCase()] && words[i].length === 2) {
+      out.state = words[i].toUpperCase();
+      break;
+    }
   }
   const dropped = new Set(["clean", "salvage", "title", "certificate", "of", "destruction"]);
   const titleWords = yi >= 0 ? words.slice(yi) : words.filter((w) => !dropped.has(w.toLowerCase()));
@@ -160,31 +170,47 @@ function parseLotUrl(rawUrl) {
   return out;
 }
 
-/* ============ ВІДОБРАЖЕННЯ ЛОТУ ============ */
 function renderGallery(images) {
-  const list = (images || []).filter(Boolean).slice(0, 12);
+  const queue = [...new Set((images || []).filter(Boolean))].slice(0, 12);
   els.lotThumbs.replaceChildren();
-  if (!list.length) {
+  if (!queue.length) {
     els.lotPhotoImg.hidden = true;
     els.lotThumbs.hidden = true;
     els.lotPhotoPlaceholder.hidden = false;
     return;
   }
-  const setMain = (src) => { els.lotPhotoImg.src = src; };
-  els.lotPhotoImg.referrerPolicy = "no-referrer";
-  els.lotPhotoImg.onerror = () => { if (list.length > 1) { list.shift(); setMain(list[0]); } else { els.lotPhotoImg.hidden = true; els.lotPhotoPlaceholder.hidden = false; } };
-  setMain(list[0]);
-  els.lotPhotoImg.hidden = false;
-  els.lotPhotoPlaceholder.hidden = true;
 
-  list.slice(1, 5).forEach((src) => {
+  const setMain = (src) => {
+    els.lotPhotoImg.src = src;
+    els.lotPhotoImg.hidden = false;
+    els.lotPhotoPlaceholder.hidden = true;
+  };
+
+  els.lotPhotoImg.referrerPolicy = "no-referrer";
+  els.lotPhotoImg.onerror = () => {
+    const idx = queue.indexOf(els.lotPhotoImg.src);
+    if (idx >= 0) queue.splice(idx, 1);
+    if (queue.length) {
+      setMain(queue[0]);
+    } else {
+      els.lotPhotoImg.hidden = true;
+      els.lotPhotoPlaceholder.hidden = false;
+    }
+  };
+
+  setMain(queue[0]);
+
+  queue.slice(1, 5).forEach((src) => {
     const img = el("img");
-    img.src = src; img.alt = "Фото лоту"; img.loading = "lazy"; img.referrerPolicy = "no-referrer";
-    img.onerror = () => img.remove();
+    img.src = src;
+    img.alt = "Фото лоту";
+    img.loading = "lazy";
+    img.referrerPolicy = "no-referrer";
     img.addEventListener("click", () => setMain(src));
+    img.addEventListener("error", () => img.remove());
     els.lotThumbs.append(img);
   });
-  els.lotThumbs.hidden = false;
+  els.lotThumbs.hidden = els.lotThumbs.children.length === 0;
 }
 
 function renderDetails(details) {
@@ -227,7 +253,7 @@ function applyTempSurcharge(title) {
     els.extraSurchargeInput.value = amount;
     autoSurcharge = true;
   } else if (autoSurcharge) {
-    els.extraSurchargeInput.value = 0; // скидаємо тільки те, що виставили автоматично
+    els.extraSurchargeInput.value = 0;
     autoSurcharge = false;
   }
 }
@@ -278,15 +304,14 @@ function resetLotView() {
   manualDelivery = false;
 }
 
-/* ============ ЗАПИТ ДО БЕКЕНДУ ============ */
 async function fetchRemote(url, notes) {
   if (!SCAN_API_URL) {
-    notes.push("Бекенд не підключено (вкажіть RENDER_API_BASE в app.js) — використано лише дані з посилання.");
+    notes.push("Бекенд не налаштовано — використано лише дані з посилання.");
     return null;
   }
   const ctrl = new AbortController();
-  const hardTimeout = setTimeout(() => ctrl.abort(), 70000);
-  const slowHint = setTimeout(() => setStatus("Сервер прокидається (безкоштовний Render) — зачекайте до хвилини…"), 6000);
+  const hardTimeout = setTimeout(() => ctrl.abort(), 75000);
+  const slowHint = setTimeout(() => setStatus("Сервер прокидається на Render — зачекайте до хвилини…"), 6000);
   try {
     const resp = await fetch(SCAN_API_URL, {
       method: "POST",
@@ -296,7 +321,7 @@ async function fetchRemote(url, notes) {
     });
     if (!resp.ok) {
       let detail = `HTTP ${resp.status}`;
-      try { detail = (await resp.json()).detail || detail; } catch { /* не JSON */ }
+      try { detail = (await resp.json()).detail || detail; } catch {}
       throw new Error(detail);
     }
     return await resp.json();
@@ -309,7 +334,6 @@ async function fetchRemote(url, notes) {
   }
 }
 
-/* ============ ДЕКОДУВАННЯ VIN (NHTSA, працює прямо з браузера) ============ */
 async function decodeVin(vin) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 10000);
@@ -330,7 +354,11 @@ function applyDecodedVin(x) {
   if (vol > 0 && !known.volume) { els.volumeInput.value = vol.toFixed(1); known.volume = true; }
   const fuel = (x.FuelTypePrimary || "").toLowerCase();
   if (!known.fuel && fuel) {
-    els.engineSelect.value = fuel.includes("diesel") ? "diesel" : fuel.includes("electric") && !/gasoline/i.test(x.FuelTypeSecondary || "") ? "electric" : "gasoline";
+    els.engineSelect.value = fuel.includes("diesel")
+      ? "diesel"
+      : fuel.includes("electric") && !/gasoline/i.test(x.FuelTypeSecondary || "")
+        ? "electric"
+        : "gasoline";
     known.fuel = true;
   }
   if (!known.year && x.ModelYear) { els.yearInput.value = x.ModelYear; known.year = true; }
@@ -352,13 +380,15 @@ function applyDecodedVin(x) {
     { label: "Привід (VIN)", value: x.DriveType },
     { label: "Циліндрів (VIN)", value: x.EngineCylinders },
   ];
-  const existing = [...els.lotDetails.querySelectorAll(".lot-meta__row")].map((r) => ({ label: r.children[0].textContent, value: r.children[1].textContent }));
+  const existing = [...els.lotDetails.querySelectorAll(".lot-meta__row")].map((r) => ({
+    label: r.children[0].textContent,
+    value: r.children[1].textContent,
+  }));
   const labels = new Set(existing.map((e) => e.label));
   renderDetails([...existing, ...extra.filter((e) => !labels.has(e.label))]);
   recalculate();
 }
 
-/* ============ СКАНУВАННЯ ============ */
 function classifyInput(raw) {
   const s = (raw || "").trim();
   if (isVin(s)) return { kind: "vin", vin: s.toUpperCase() };
@@ -385,12 +415,14 @@ async function scanLot() {
       data = parseLotUrl(input.url);
       applyLot(data);
       const remote = await fetchRemote(input.url, notes);
-      if (token !== scanToken) return; // запущено нове сканування
+      if (token !== scanToken) return;
       if (remote) {
-        const clean = Object.fromEntries(Object.entries(remote).filter(([, v]) => v !== "" && v !== null && !(Array.isArray(v) && !v.length)));
+        const clean = Object.fromEntries(
+          Object.entries(remote).filter(([, v]) => v !== "" && v !== null && !(Array.isArray(v) && !v.length))
+        );
         data = { ...data, ...clean };
         applyLot(data);
-        notes.unshift(remote.message || (remote.parsed_ok ? "Дані лоту підтягнуто автоматично." : "Аукціон не віддав дані — перевірте штат і ставку вручну."));
+        notes.unshift(remote.message || (remote.parsed_ok ? "Дані лоту підтягнуто автоматично." : "Аукціон не віддав повні дані — перевірте штат і ставку вручну."));
       }
     } else {
       data = { vin: input.vin };
@@ -401,8 +433,12 @@ async function scanLot() {
     if (vin) {
       const decoded = await decodeVin(vin);
       if (token !== scanToken) return;
-      if (decoded) { applyDecodedVin(decoded); notes.push("VIN розшифровано (NHTSA)."); }
-      else if (input.kind === "vin") notes.push("VIN не розпізнано в базі NHTSA (підтримуються авто з VIN для ринку США/Канади).");
+      if (decoded) {
+        applyDecodedVin(decoded);
+        notes.push("VIN розшифровано (NHTSA).");
+      } else if (input.kind === "vin") {
+        notes.push("VIN не розпізнано в базі NHTSA.");
+      }
     } else if (input.kind === "url") {
       notes.push("VIN не отримано — введіть його вручну для розшифровки.");
     }
@@ -412,7 +448,6 @@ async function scanLot() {
   }
 }
 
-/* ============ КОПІЮВАННЯ / ПОДІЛИТИСЯ ============ */
 function buildEstimateText() {
   const comment = els.commentInput.value.trim();
   const vin = els.vinInput.value.trim();
@@ -459,7 +494,6 @@ function share(kind) {
   window.open(url, "_blank", "noopener");
 }
 
-/* ============ ПОДІЇ ============ */
 els.scanLotBtn.addEventListener("click", scanLot);
 els.lotUrlInput.addEventListener("keydown", (e) => {
   if (e.key === "Enter") { e.preventDefault(); scanLot(); }
@@ -471,7 +505,7 @@ els.clearUrlBtn.addEventListener("click", () => {
 
 els.vinInput.addEventListener("change", async () => {
   const raw = els.vinInput.value.trim();
-  if (/^\d{7,10}$/.test(raw)) { els.lotUrlInput.value = raw; scanLot(); return; } // у полі VIN ввели номер лоту
+  if (/^\d{7,10}$/.test(raw)) { els.lotUrlInput.value = raw; scanLot(); return; }
   if (!isVin(raw)) return;
   els.vinInput.value = raw.toUpperCase();
   setStatus("Розшифровка VIN…");
@@ -497,7 +531,6 @@ els.bodyTypeGroup.addEventListener("click", (e) => {
   n.addEventListener("change", recalculate);
 });
 
-// Зміна року / палива / об'єму скидає ручне розмитнення — інакше воно "залипає"
 [els.yearInput, els.engineSelect, els.volumeInput].forEach((n) => {
   const handler = () => { manualCustoms = false; recalculate(); };
   n.addEventListener("input", handler);
@@ -507,7 +540,6 @@ els.engineSelect.addEventListener("change", () => { known.fuel = true; });
 els.volumeInput.addEventListener("input", () => { known.volume = true; });
 
 els.extraSurchargeInput.addEventListener("input", () => { autoSurcharge = false; recalculate(); });
-
 els.stateSelect.addEventListener("change", () => { manualDelivery = false; recalculate(); });
 
 els.bidInput.addEventListener("input", () => {
