@@ -29,8 +29,6 @@ let lastBreakdown = [];
 let scanToken = 0;
 const known = { volume: false, fuel: false, year: false };
 
-const BAD_IMAGE_RE = /(logo|icon|sprite|avatar|banner|badge|watermark|placeholder|blank|spacer|whe|wheel|report|autocheck|carfax|favicon|\.svg(\?|$)|\.gif(\?|$))/i;
-
 function num(input, fallback = 0) {
   const v = parseFloat(input?.value);
   return Number.isFinite(v) && v >= 0 ? v : fallback;
@@ -56,18 +54,8 @@ function normalizeVolume(v) {
   return n > 20 ? Math.round(n / 100) / 10 : n;
 }
 
-function isCleanPhotoUrl(rawUrl) {
-  const u = String(rawUrl || "").trim();
-  if (!/^https?:\/\//i.test(u)) return false;
-  return !BAD_IMAGE_RE.test(u);
-}
-
-function toHighResUrl(rawUrl) {
-  const u = String(rawUrl || "").trim();
-  if (!isCleanPhotoUrl(u)) return "";
-  return u
-    .replace(/(_ful|_thb|_mid|_sm|_xs)\.(jpg|jpeg|png|webp)(\?.*)?$/i, "_hd.$2$3")
-    .replace(/\/(thumb|thumbnail|small|medium)\//i, "/full/");
+function isValidUrl(u) {
+  return typeof u === "string" && /^https?:\/\//i.test(u.trim());
 }
 
 function el(tag, cls, text) {
@@ -77,10 +65,26 @@ function el(tag, cls, text) {
   return node;
 }
 
+function showPlaceholder() {
+  els.lotPhotoImg.hidden = true;
+  els.lotPhotoImg.removeAttribute("src");
+  els.lotPhotoPlaceholder.hidden = false;
+}
+
+function showMainPhoto(url) {
+  if (!isValidUrl(url)) {
+    showPlaceholder();
+    return;
+  }
+  els.lotPhotoImg.hidden = false;
+  els.lotPhotoPlaceholder.hidden = true;
+  els.lotPhotoImg.onerror = () => showPlaceholder();
+  els.lotPhotoImg.src = url.trim();
+}
+
 function initStaticUi() {
   const nowYear = new Date().getFullYear();
-  const baseOpt = new Option(`США — базовий (${fmt(PRICING.defaultDelivery)})`, "");
-  els.stateSelect.append(baseOpt);
+  els.stateSelect.append(new Option(`США — базовий (${fmt(PRICING.defaultDelivery)})`, ""));
   STATES.forEach(([code, name, price, region]) => {
     const suffix = region === "CA" ? ", Canada" : "";
     els.stateSelect.append(new Option(`${code} — ${name}${suffix} (${fmt(price)})`, code));
@@ -187,71 +191,28 @@ function parseLotUrl(rawUrl) {
 }
 
 function renderGallery(images) {
-  const unique = [...new Set((images || []).filter(isCleanPhotoUrl))].slice(0, 12);
+  const unique = [...new Set((images || []).filter(isValidUrl))].slice(0, 12);
   els.lotThumbs.replaceChildren();
-  els.lotPhotoImg.style.display = "none";
-  els.lotPhotoPlaceholder.style.display = "flex";
   els.lotThumbs.hidden = true;
+  showPlaceholder();
 
   if (!unique.length) return;
 
-  const items = unique.map((raw) => {
-    const hd = toHighResUrl(raw);
-    return hd && hd !== raw ? [hd, raw] : [raw];
-  });
+  showMainPhoto(unique[0]);
 
-  const markThumb = (activeIndex) => {
-    [...els.lotThumbs.children].forEach((node, idx) => {
-      node.classList.toggle("is-selected", idx === activeIndex);
-    });
-  };
-
-  const setMain = (index) => {
-    const list = [...(items[index] || [])];
-    if (!list.length) return;
-    markThumb(index);
-    els.lotPhotoImg.style.display = "block";
-    els.lotPhotoPlaceholder.style.display = "none";
-    els.lotPhotoImg.referrerPolicy = "no-referrer";
-    els.lotPhotoImg.decoding = "sync";
-    els.lotPhotoImg.onerror = () => {
-      list.shift();
-      if (list.length) {
-        els.lotPhotoImg.src = list[0];
-      } else {
-        els.lotPhotoImg.style.display = "none";
-        els.lotPhotoPlaceholder.style.display = "flex";
-      }
-    };
-    els.lotPhotoImg.src = list[0];
-  };
-
-  setMain(0);
-
-  items.forEach((candidates, idx) => {
-    const list = [...candidates];
+  unique.forEach((src, idx) => {
     const img = el("img");
-    img.alt = `Ракурс ${idx + 1}`;
-    img.loading = "eager";
-    img.referrerPolicy = "no-referrer";
-    img.decoding = "async";
-    img.addEventListener("click", () => setMain(idx));
-    img.addEventListener("load", () => {
-      if (img.naturalWidth > 0 && img.naturalWidth < 120) {
-        img.remove();
-        els.lotThumbs.hidden = els.lotThumbs.children.length === 0;
-      }
+    img.src = src;
+    img.alt = `Фото ${idx + 1}`;
+    if (idx === 0) img.classList.add("is-selected");
+    img.addEventListener("click", () => {
+      [...els.lotThumbs.children].forEach((n, i) => n.classList.toggle("is-selected", i === idx));
+      showMainPhoto(src);
     });
     img.addEventListener("error", () => {
-      list.shift();
-      if (list.length) {
-        img.src = list[0];
-      } else {
-        img.remove();
-        els.lotThumbs.hidden = els.lotThumbs.children.length === 0;
-      }
+      img.remove();
+      els.lotThumbs.hidden = els.lotThumbs.children.length === 0;
     });
-    img.src = list[0];
     els.lotThumbs.append(img);
   });
 
