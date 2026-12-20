@@ -11,7 +11,16 @@ const VIN_PHOTOS_URL = RENDER_API_BASE
   ? `${RENDER_API_BASE.replace(/\/+$/, "")}/api/vin-photos`
   : "/api/vin-photos";
 
-const { PRICING, STATES, STATE_MAP, auctionFee, deliveryCost, customs, tempSurcharge, sumTotal } = window.AutoShineCalc;
+const {
+  PRICING: CALC_PRICING,
+  STATES,
+  STATE_MAP,
+  auctionFee,
+  deliveryCost,
+  customs,
+  tempSurcharge,
+  sumTotal,
+} = window.AutoShineCalc;
 
 const $ = (id) => document.getElementById(id);
 const els = Object.fromEntries(
@@ -180,31 +189,31 @@ async function fetchVinPhotos(vin, extraQuery = "") {
 
 function initStaticUi() {
   const nowYear = new Date().getFullYear();
-  els.stateSelect.append(new Option(`США — базовий (${fmt(PRICING.defaultDelivery)})`, ""));
+  els.stateSelect.append(new Option(`США — базовий (${fmt(CALC_PRICING.defaultDelivery)})`, ""));
   STATES.forEach(([code, name, price, region]) => {
     const suffix = region === "CA" ? ", Canada" : "";
     els.stateSelect.append(new Option(`${code} — ${name}${suffix} (${fmt(price)})`, code));
   });
   els.yearInput.max = String(nowYear + 1);
-  els.yearInput.value = String(nowYear + PRICING.defaults.yearOffset);
-  els.volumeInput.value = PRICING.defaults.volume.toFixed(1);
-  els.deliveryKlaipedaInput.value = String(PRICING.defaultDelivery);
-  els.storageInput.value = String(PRICING.defaults.storage);
-  els.expeditionInput.value = String(PRICING.defaults.expedition);
-  els.towKlaipedaLvivInput.value = String(PRICING.defaults.towKlaipedaLviv);
-  els.lvivKharkivInput.value = String(PRICING.defaults.lvivKharkiv);
-  els.certInput.value = String(PRICING.defaults.cert);
-  els.pfInput.value = String(PRICING.defaults.pf);
-  els.serviceInput.value = String(PRICING.defaults.service);
-  els.extraSurchargeInput.value = String(PRICING.defaults.extra);
+  els.yearInput.value = String(nowYear + CALC_PRICING.defaults.yearOffset);
+  els.volumeInput.value = CALC_PRICING.defaults.volume.toFixed(1);
+  els.deliveryKlaipedaInput.value = String(CALC_PRICING.defaultDelivery);
+  els.storageInput.value = String(CALC_PRICING.defaults.storage);
+  els.expeditionInput.value = String(CALC_PRICING.defaults.expedition);
+  els.towKlaipedaLvivInput.value = String(CALC_PRICING.defaults.towKlaipedaLviv);
+  els.lvivKharkivInput.value = String(CALC_PRICING.defaults.lvivKharkiv);
+  els.certInput.value = String(CALC_PRICING.defaults.cert);
+  els.pfInput.value = String(CALC_PRICING.defaults.pf);
+  els.serviceInput.value = String(CALC_PRICING.defaults.service);
+  els.extraSurchargeInput.value = String(CALC_PRICING.defaults.extra);
 
-  document.querySelectorAll(".js-insurance").forEach((n) => (n.textContent = String(PRICING.insurance)));
+  document.querySelectorAll(".js-insurance").forEach((n) => (n.textContent = String(CALC_PRICING.insurance)));
   document.querySelectorAll(".js-year").forEach((n) => (n.textContent = String(nowYear)));
 }
 
 function recalculate() {
   const nowYear = new Date().getFullYear();
-  const year = Math.round(num(els.yearInput, nowYear + PRICING.defaults.yearOffset));
+  const year = Math.round(num(els.yearInput, nowYear + CALC_PRICING.defaults.yearOffset));
   const bid = num(els.bidInput, 0);
   const state = els.stateSelect.value;
   const engine = els.engineSelect.value;
@@ -216,7 +225,7 @@ function recalculate() {
   if (!manualDelivery) els.deliveryKlaipedaInput.value = deliveryCost(state, selectedBodyType);
   const delivery = num(els.deliveryKlaipedaInput, 0);
 
-  const insurance = els.mandatoryInsuranceCheck.checked ? PRICING.insurance : 0;
+  const insurance = els.mandatoryInsuranceCheck.checked ? CALC_PRICING.insurance : 0;
 
   const auto = customs({ bid, auctionFee: fee, delivery, insurance, year, engine, volume, nowYear });
   if (!manualCustoms) els.customsInput.value = auto.total;
