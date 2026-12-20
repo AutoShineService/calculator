@@ -4,6 +4,9 @@ const RENDER_API_BASE = "https://autoshine-calc-api.onrender.com";
 const SCAN_API_URL = RENDER_API_BASE
   ? `${RENDER_API_BASE.replace(/\/+$/, "")}/api/scan-lot`
   : "/api/scan-lot";
+const PROXY_IMG_URL = RENDER_API_BASE
+  ? `${RENDER_API_BASE.replace(/\/+$/, "")}/api/proxy-image`
+  : "/api/proxy-image";
 
 const { PRICING, STATES, STATE_MAP, auctionFee, deliveryCost, customs, tempSurcharge, sumTotal } = window.AutoShineCalc;
 
@@ -58,6 +61,10 @@ function isValidUrl(u) {
   return typeof u === "string" && /^https?:\/\//i.test(u.trim());
 }
 
+function toProxiedUrl(url) {
+  return `${PROXY_IMG_URL}?url=${encodeURIComponent(url.trim())}`;
+}
+
 function el(tag, cls, text) {
   const node = document.createElement(tag);
   if (cls) node.className = cls;
@@ -70,23 +77,38 @@ function resetMainPhoto() {
   els.lotPhotoPlaceholder.hidden = false;
 }
 
+function loadImageWithFallback(url, onSuccess, onFail) {
+  const tryLoad = (src, allowProxy) => {
+    const img = new Image();
+    img.referrerPolicy = "no-referrer";
+    img.onload = () => onSuccess(img, src);
+    img.onerror = () => {
+      if (allowProxy) {
+        tryLoad(toProxiedUrl(url), false);
+      } else {
+        onFail();
+      }
+    };
+    img.src = src;
+  };
+  tryLoad(url.trim(), true);
+}
+
 function showMainPhoto(url) {
   if (!isValidUrl(url)) {
     resetMainPhoto();
     return;
   }
-  const probe = new Image();
-  probe.referrerPolicy = "no-referrer";
-  probe.onload = () => {
-    els.lotPhotoBox.querySelectorAll("img").forEach((n) => n.remove());
-    probe.className = "lot-main-img";
-    els.lotPhotoPlaceholder.hidden = true;
-    els.lotPhotoBox.append(probe);
-  };
-  probe.onerror = () => {
-    resetMainPhoto();
-  };
-  probe.src = url.trim();
+  loadImageWithFallback(
+    url,
+    (img) => {
+      els.lotPhotoBox.querySelectorAll("img").forEach((n) => n.remove());
+      img.className = "lot-main-img";
+      els.lotPhotoPlaceholder.hidden = true;
+      els.lotPhotoBox.append(img);
+    },
+    () => resetMainPhoto()
+  );
 }
 
 function initStaticUi() {
@@ -208,22 +230,22 @@ function renderGallery(images) {
   showMainPhoto(unique[0]);
 
   unique.forEach((src, idx) => {
-    const thumb = el("img");
-    thumb.referrerPolicy = "no-referrer";
-    if (idx === 0) thumb.classList.add("is-selected");
-    thumb.addEventListener("load", () => {
-      els.lotThumbs.hidden = els.lotThumbs.children.length === 0;
-    });
-    thumb.addEventListener("error", () => {
-      thumb.remove();
-      els.lotThumbs.hidden = els.lotThumbs.children.length === 0;
-    });
-    thumb.addEventListener("click", () => {
-      [...els.lotThumbs.children].forEach((n, i) => n.classList.toggle("is-selected", i === idx));
-      showMainPhoto(src);
-    });
-    thumb.src = src;
-    els.lotThumbs.append(thumb);
+    loadImageWithFallback(
+      src,
+      (img) => {
+        img.alt = `Фото ${idx + 1}`;
+        if (idx === 0) img.classList.add("is-selected");
+        img.addEventListener("click", () => {
+          [...els.lotThumbs.children].forEach((n, i) => n.classList.toggle("is-selected", i === idx));
+          showMainPhoto(src);
+        });
+        els.lotThumbs.append(img);
+        els.lotThumbs.hidden = els.lotThumbs.children.length === 0;
+      },
+      () => {
+        els.lotThumbs.hidden = els.lotThumbs.children.length === 0;
+      }
+    );
   });
 }
 
