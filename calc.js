@@ -27,7 +27,7 @@
     ["NJ", "New Jersey", 1450, "US"], ["NY", "New York", 1480, "US"], ["PA", "Pennsylvania", 1520, "US"],
     ["CT", "Connecticut", 1500, "US"], ["MA", "Massachusetts", 1540, "US"], ["MD", "Maryland", 1500, "US"],
     ["DE", "Delaware", 1490, "US"], ["VA", "Virginia", 1530, "US"], ["NC", "North Carolina", 1560, "US"],
-    ["SC", "South Carolina", 1550, "US"], ["GA", "Georgia", 1520, "US"], ["FL", "Florida", 1540, "US"],
+    ["SC", "South Carolina", 1550, "US"], ["GA", "Georgia", 1600, "US"], ["FL", "Florida", 1540, "US"],
     ["OH", "Ohio", 1620, "US"], ["MI", "Michigan", 1660, "US"], ["IN", "Indiana", 1650, "US"],
     ["IL", "Illinois", 1680, "US"], ["WI", "Wisconsin", 1720, "US"], ["MN", "Minnesota", 1780, "US"],
     ["TN", "Tennessee", 1630, "US"], ["KY", "Kentucky", 1630, "US"], ["AL", "Alabama", 1600, "US"],
