@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AutoShine Import — Калькулятор доставки та розмитнення авто</title>
+  <title>AutoShine Import — Калькулятор вартості авто під ключ</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
@@ -50,7 +50,7 @@
             type="url"
             id="lotUrlInput"
             class="scan-bar__input"
-            placeholder="Посилання на лот Copart / IAAI, номер лоту або VIN (напр. https://www.copart.com/lot/40166173)"
+            placeholder="Посилання на лот Copart / IAAI, номер лоту або VIN (напр. https://www.copart.com/lot/80964546/)"
           />
           <button type="button" id="clearUrlBtn" class="scan-bar__clear" title="Очистити">✕</button>
         </div>
@@ -180,7 +180,7 @@
         <div class="fields-2">
           <div class="field">
             <label for="yearInput">Рік випуску</label>
-            <input type="number" id="yearInput" class="input" value="2021" min="1990" />
+            <input type="number" id="yearInput" class="input" value="2022" min="1990" />
             <small>Звіряйте рік випуску по фото шильдика на стійці</small>
           </div>
 
@@ -194,8 +194,7 @@
         <div class="fields-3">
           <div class="field">
             <label for="stateSelect">Штат / Провінція аукціону</label>
-            <select id="stateSelect" class="input">
-            </select>
+            <select id="stateSelect" class="input"></select>
           </div>
 
           <div class="field">
@@ -222,7 +221,7 @@
 
           <div class="field">
             <label for="deliveryKlaipedaInput">Доставка до Klaipėda ($)</label>
-            <input type="number" id="deliveryKlaipedaInput" class="input" value="1650" min="0" step="10" />
+            <input type="number" id="deliveryKlaipedaInput" class="input" value="1600" min="0" step="10" />
             <small class="text-danger">Без урахування тимчасових доплат</small>
           </div>
         </div>
@@ -293,7 +292,7 @@
 
           <div class="field">
             <label for="lvivKharkivInput">Доставка авто Львів — Харків ($)</label>
-            <input type="number" id="lvivKharkivInput" class="input" value="0" min="0" step="10" />
+            <input type="number" id="lvivKharkivInput" class="input" value="600" min="0" step="10" />
           </div>
         </div>
 
@@ -318,7 +317,7 @@
 
           <div class="field">
             <label for="serviceInput">Послуги компанії ($)</label>
-            <input type="number" id="serviceInput" class="input" value="0" min="0" step="10" />
+            <input type="number" id="serviceInput" class="input" value="500" min="0" step="10" />
           </div>
         </div>
 
