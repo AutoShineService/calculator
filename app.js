@@ -10,7 +10,7 @@ const { PRICING, STATES, STATE_MAP, auctionFee, deliveryCost, customs, tempSurch
 const $ = (id) => document.getElementById(id);
 const els = Object.fromEntries(
   [
-    "lotUrlInput", "clearUrlBtn", "scanLotBtn", "scanStatus", "lotGallery", "lotPhotoImg", "lotThumbs",
+    "lotUrlInput", "clearUrlBtn", "scanLotBtn", "scanStatus", "lotGallery", "lotPhotoBox", "lotThumbs",
     "lotPhotoPlaceholder", "lotTitleDisplay", "vinInput", "copyVinBtn", "copyEstimateBtn", "printPdfBtn",
     "yearInput", "bidInput", "stateSelect", "engineSelect", "volumeInput", "auctionFeeInput",
     "deliveryKlaipedaInput", "bodyTypeGroup", "bodyHint", "mandatoryInsuranceCheck", "storageInput",
@@ -65,21 +65,28 @@ function el(tag, cls, text) {
   return node;
 }
 
-function showPlaceholder() {
-  els.lotPhotoImg.hidden = true;
-  els.lotPhotoImg.removeAttribute("src");
+function resetMainPhoto() {
+  els.lotPhotoBox.querySelectorAll("img").forEach((n) => n.remove());
   els.lotPhotoPlaceholder.hidden = false;
 }
 
 function showMainPhoto(url) {
   if (!isValidUrl(url)) {
-    showPlaceholder();
+    resetMainPhoto();
     return;
   }
-  els.lotPhotoImg.hidden = false;
-  els.lotPhotoPlaceholder.hidden = true;
-  els.lotPhotoImg.onerror = () => showPlaceholder();
-  els.lotPhotoImg.src = url.trim();
+  const probe = new Image();
+  probe.referrerPolicy = "no-referrer";
+  probe.onload = () => {
+    els.lotPhotoBox.querySelectorAll("img").forEach((n) => n.remove());
+    probe.className = "lot-main-img";
+    els.lotPhotoPlaceholder.hidden = true;
+    els.lotPhotoBox.append(probe);
+  };
+  probe.onerror = () => {
+    resetMainPhoto();
+  };
+  probe.src = url.trim();
 }
 
 function initStaticUi() {
@@ -194,29 +201,30 @@ function renderGallery(images) {
   const unique = [...new Set((images || []).filter(isValidUrl))].slice(0, 12);
   els.lotThumbs.replaceChildren();
   els.lotThumbs.hidden = true;
-  showPlaceholder();
+  resetMainPhoto();
 
   if (!unique.length) return;
 
   showMainPhoto(unique[0]);
 
   unique.forEach((src, idx) => {
-    const img = el("img");
-    img.src = src;
-    img.alt = `Фото ${idx + 1}`;
-    if (idx === 0) img.classList.add("is-selected");
-    img.addEventListener("click", () => {
+    const thumb = el("img");
+    thumb.referrerPolicy = "no-referrer";
+    if (idx === 0) thumb.classList.add("is-selected");
+    thumb.addEventListener("load", () => {
+      els.lotThumbs.hidden = els.lotThumbs.children.length === 0;
+    });
+    thumb.addEventListener("error", () => {
+      thumb.remove();
+      els.lotThumbs.hidden = els.lotThumbs.children.length === 0;
+    });
+    thumb.addEventListener("click", () => {
       [...els.lotThumbs.children].forEach((n, i) => n.classList.toggle("is-selected", i === idx));
       showMainPhoto(src);
     });
-    img.addEventListener("error", () => {
-      img.remove();
-      els.lotThumbs.hidden = els.lotThumbs.children.length === 0;
-    });
-    els.lotThumbs.append(img);
+    thumb.src = src;
+    els.lotThumbs.append(thumb);
   });
-
-  els.lotThumbs.hidden = els.lotThumbs.children.length === 0;
 }
 
 function renderDetails(details) {
