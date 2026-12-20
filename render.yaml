@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: autoshine-calc-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn server:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: ALLOWED_ORIGINS
+        value: https://autoshineservice.github.io
+      - key: SCRAPER_API_KEY   # без проксі Copart блокує IP Render
+        sync: false
