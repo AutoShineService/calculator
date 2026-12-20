@@ -12,11 +12,11 @@ const els = Object.fromEntries(
   [
     "lotUrlInput", "clearUrlBtn", "scanLotBtn", "scanStatus", "lotGallery", "lotPhotoImg", "lotThumbs",
     "lotPhotoPlaceholder", "lotTitleDisplay", "vinInput", "copyVinBtn", "copyEstimateBtn", "printPdfBtn",
-    "shareTelegram", "shareWhatsapp", "shareViber", "yearInput", "bidInput", "stateSelect", "engineSelect",
-    "volumeInput", "auctionFeeInput", "deliveryKlaipedaInput", "bodyTypeGroup", "bodyHint",
-    "mandatoryInsuranceCheck", "storageInput", "expeditionInput", "towKlaipedaLvivInput", "lvivKharkivInput",
-    "customsInput", "customsHint", "certInput", "pfInput", "serviceInput", "extraSurchargeInput", "commentInput",
-    "totalCostDisplay", "summaryBreakdown", "metaVolume", "metaFuel", "metaLocation", "lotDetails", "lotWarnings",
+    "yearInput", "bidInput", "stateSelect", "engineSelect", "volumeInput", "auctionFeeInput",
+    "deliveryKlaipedaInput", "bodyTypeGroup", "bodyHint", "mandatoryInsuranceCheck", "storageInput",
+    "expeditionInput", "towKlaipedaLvivInput", "lvivKharkivInput", "customsInput", "customsHint",
+    "certInput", "pfInput", "serviceInput", "extraSurchargeInput", "commentInput", "totalCostDisplay",
+    "summaryBreakdown", "metaVolume", "metaFuel", "metaLocation", "lotDetails", "lotWarnings",
   ].map((id) => [id, $(id)])
 );
 
@@ -52,6 +52,35 @@ function normalizeVolume(v) {
   const n = parseFloat(v);
   if (!Number.isFinite(n) || n <= 0) return 0;
   return n > 20 ? Math.round(n / 100) / 10 : n;
+}
+
+function toHighResUrl(rawUrl) {
+  const u = String(rawUrl || "").trim();
+  if (!u) return "";
+  if (/copart\.com/i.test(u)) {
+    const hd = u
+      .replace(/(_ful|_thb|_mid|_sm|_xs)\.(jpg|jpeg|png|webp)(\?.*)?$/i, "_hd.$2$3")
+      .replace(/\/(thumb|thumbnail|small|medium)\//i, "/full/");
+    return hd;
+  }
+  return u;
+}
+
+function buildImageCandidates(images) {
+  const out = [];
+  const seen = new Set();
+  const push = (src) => {
+    if (src && !seen.has(src)) {
+      seen.add(src);
+      out.push(src);
+    }
+  };
+  (images || []).filter(Boolean).slice(0, 12).forEach((raw) => {
+    const hd = toHighResUrl(raw);
+    push(hd);
+    push(raw);
+  });
+  return out;
 }
 
 function el(tag, cls, text) {
@@ -170,8 +199,21 @@ function parseLotUrl(rawUrl) {
   return out;
 }
 
+function attachFallbackImage(img, candidates) {
+  const list = [...candidates];
+  if (!list.length) return;
+  img.referrerPolicy = "no-referrer";
+  img.decoding = "async";
+  img.onerror = () => {
+    list.shift();
+    if (list.length) img.src = list[0];
+    else img.remove();
+  };
+  img.src = list[0];
+}
+
 function renderGallery(images) {
-  const queue = [...new Set((images || []).filter(Boolean))].slice(0, 12);
+  const queue = buildImageCandidates(images);
   els.lotThumbs.replaceChildren();
   els.lotPhotoImg.style.display = "none";
   els.lotPhotoPlaceholder.style.display = "flex";
@@ -179,37 +221,47 @@ function renderGallery(images) {
 
   if (!queue.length) return;
 
-  const setMain = (src) => {
-    els.lotPhotoImg.src = src;
+  const mainList = [...queue];
+  const setMain = (list) => {
+    const copy = [...list];
     els.lotPhotoImg.style.display = "block";
     els.lotPhotoPlaceholder.style.display = "none";
+    els.lotPhotoImg.referrerPolicy = "no-referrer";
+    els.lotPhotoImg.decoding = "async";
+    els.lotPhotoImg.onerror = () => {
+      copy.shift();
+      if (copy.length) {
+        els.lotPhotoImg.src = copy[0];
+      } else {
+        els.lotPhotoImg.style.display = "none";
+        els.lotPhotoPlaceholder.style.display = "flex";
+      }
+    };
+    els.lotPhotoImg.src = copy[0];
   };
 
-  els.lotPhotoImg.referrerPolicy = "no-referrer";
-  els.lotPhotoImg.onerror = () => {
-    const idx = queue.indexOf(els.lotPhotoImg.src);
-    if (idx >= 0) queue.splice(idx, 1);
-    if (queue.length) {
-      setMain(queue[0]);
-    } else {
-      els.lotPhotoImg.style.display = "none";
-      els.lotPhotoPlaceholder.style.display = "flex";
-    }
-  };
+  setMain(mainList);
 
-  setMain(queue[0]);
-
-  queue.slice(1, 5).forEach((src) => {
+  const uniqueSources = [...new Set((images || []).filter(Boolean))].slice(1, 5);
+  uniqueSources.forEach((rawSrc) => {
+    const hd = toHighResUrl(rawSrc);
+    const candidates = hd !== rawSrc ? [hd, rawSrc] : [rawSrc];
     const img = el("img");
-    img.src = src;
     img.alt = "Фото лоту";
-    img.loading = "lazy";
-    img.referrerPolicy = "no-referrer";
-    img.addEventListener("click", () => setMain(src));
+    img.loading = "eager";
+    img.addEventListener("click", () => setMain(candidates));
     img.addEventListener("error", () => {
+      if (img.dataset.triedFallback !== "1" && candidates.length > 1) {
+        img.dataset.triedFallback = "1";
+        img.src = candidates[1];
+        return;
+      }
       img.remove();
       els.lotThumbs.hidden = els.lotThumbs.children.length === 0;
     });
+    img.referrerPolicy = "no-referrer";
+    img.decoding = "async";
+    img.src = candidates[0];
     els.lotThumbs.append(img);
   });
   els.lotThumbs.hidden = els.lotThumbs.children.length === 0;
@@ -260,7 +312,7 @@ function applyTempSurcharge(title) {
   }
 }
 
-function applyLot(d) {
+function applyLot(d, shouldRecalc = true) {
   const title = d.title || [d.year, d.make, d.model].filter(Boolean).join(" ").toUpperCase();
   if (title) els.lotTitleDisplay.textContent = title;
   if (d.vin && isVin(d.vin)) els.vinInput.value = d.vin.toUpperCase();
@@ -289,7 +341,7 @@ function applyLot(d) {
   renderWarnings(buildWarnings(d));
   applyTempSurcharge(title);
   manualCustoms = false;
-  recalculate();
+  if (shouldRecalc) recalculate();
 }
 
 function resetLotView() {
@@ -312,8 +364,8 @@ async function fetchRemote(url, notes) {
     return null;
   }
   const ctrl = new AbortController();
-  const hardTimeout = setTimeout(() => ctrl.abort(), 75000);
-  const slowHint = setTimeout(() => setStatus("Сервер прокидається на Render — зачекайте до хвилини…"), 6000);
+  const hardTimeout = setTimeout(() => ctrl.abort(), 28000);
+  const slowHint = setTimeout(() => setStatus("Сервер прокидається на Render — зачекайте кілька секунд…"), 2500);
   try {
     const resp = await fetch(SCAN_API_URL, {
       method: "POST",
@@ -338,7 +390,7 @@ async function fetchRemote(url, notes) {
 
 async function decodeVin(vin) {
   const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), 10000);
+  const t = setTimeout(() => ctrl.abort(), 6000);
   try {
     const r = await fetch(`https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValues/${encodeURIComponent(vin)}?format=json`, { signal: ctrl.signal });
     if (!r.ok) return null;
@@ -351,7 +403,7 @@ async function decodeVin(vin) {
   }
 }
 
-function applyDecodedVin(x) {
+function applyDecodedVin(x, shouldRecalc = true) {
   const vol = normalizeVolume(x.DisplacementL);
   if (vol > 0 && !known.volume) { els.volumeInput.value = vol.toFixed(1); known.volume = true; }
   const fuel = (x.FuelTypePrimary || "").toLowerCase();
@@ -388,7 +440,7 @@ function applyDecodedVin(x) {
   }));
   const labels = new Set(existing.map((e) => e.label));
   renderDetails([...existing, ...extra.filter((e) => !labels.has(e.label))]);
-  recalculate();
+  if (shouldRecalc) recalculate();
 }
 
 function classifyInput(raw) {
@@ -415,7 +467,7 @@ async function scanLot() {
     let data = {};
     if (input.kind === "url") {
       data = parseLotUrl(input.url);
-      applyLot(data);
+      applyLot(data, false);
       const remote = await fetchRemote(input.url, notes);
       if (token !== scanToken) return;
       if (remote) {
@@ -423,12 +475,12 @@ async function scanLot() {
           Object.entries(remote).filter(([, v]) => v !== "" && v !== null && !(Array.isArray(v) && !v.length))
         );
         data = { ...data, ...clean };
-        applyLot(data);
+        applyLot(data, false);
         notes.unshift(remote.message || (remote.parsed_ok ? "Дані лоту підтягнуто автоматично." : "Аукціон не віддав повні дані — перевірте штат і ставку вручну."));
       }
     } else {
       data = { vin: input.vin };
-      applyLot(data);
+      applyLot(data, false);
     }
 
     const vin = data.vin || (isVin(els.vinInput.value) ? els.vinInput.value : "");
@@ -436,7 +488,7 @@ async function scanLot() {
       const decoded = await decodeVin(vin);
       if (token !== scanToken) return;
       if (decoded) {
-        applyDecodedVin(decoded);
+        applyDecodedVin(decoded, false);
         notes.push("VIN розшифровано (NHTSA).");
       } else if (input.kind === "vin") {
         notes.push("VIN не розпізнано в базі NHTSA.");
@@ -444,6 +496,7 @@ async function scanLot() {
     } else if (input.kind === "url") {
       notes.push("VIN не отримано — введіть його вручну для розшифровки.");
     }
+    recalculate();
     setStatus(notes.join(" "));
   } finally {
     if (token === scanToken) els.scanLotBtn.disabled = false;
@@ -485,17 +538,6 @@ function flash(btn, text, original) {
   setTimeout(() => (btn.textContent = original), 1500);
 }
 
-function share(kind) {
-  const text = encodeURIComponent(buildEstimateText());
-  const page = encodeURIComponent(location.href);
-  const url = {
-    telegram: `https://t.me/share/url?url=${page}&text=${text}`,
-    whatsapp: `https://wa.me/?text=${text}`,
-    viber: `viber://forward?text=${text}`,
-  }[kind];
-  window.open(url, "_blank", "noopener");
-}
-
 els.scanLotBtn.addEventListener("click", scanLot);
 els.lotUrlInput.addEventListener("keydown", (e) => {
   if (e.key === "Enter") { e.preventDefault(); scanLot(); }
@@ -512,7 +554,7 @@ els.vinInput.addEventListener("change", async () => {
   els.vinInput.value = raw.toUpperCase();
   setStatus("Розшифровка VIN…");
   const decoded = await decodeVin(raw);
-  if (decoded) { applyDecodedVin(decoded); setStatus("VIN розшифровано (NHTSA)."); }
+  if (decoded) { applyDecodedVin(decoded, true); setStatus("VIN розшифровано (NHTSA)."); }
   else setStatus("VIN не розпізнано в базі NHTSA.", true);
 });
 
@@ -572,9 +614,6 @@ els.copyVinBtn.addEventListener("click", async () => {
 els.copyEstimateBtn.addEventListener("click", async () => {
   if (await copyText(buildEstimateText())) flash(els.copyEstimateBtn, "Кошторис скопійовано", "Копіювати кошторис");
 });
-els.shareTelegram.addEventListener("click", () => share("telegram"));
-els.shareWhatsapp.addEventListener("click", () => share("whatsapp"));
-els.shareViber.addEventListener("click", () => share("viber"));
 els.printPdfBtn.addEventListener("click", () => window.print());
 
 initStaticUi();
