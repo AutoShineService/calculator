@@ -57,30 +57,9 @@ function normalizeVolume(v) {
 function toHighResUrl(rawUrl) {
   const u = String(rawUrl || "").trim();
   if (!u) return "";
-  if (/copart\.com/i.test(u)) {
-    const hd = u
-      .replace(/(_ful|_thb|_mid|_sm|_xs)\.(jpg|jpeg|png|webp)(\?.*)?$/i, "_hd.$2$3")
-      .replace(/\/(thumb|thumbnail|small|medium)\//i, "/full/");
-    return hd;
-  }
-  return u;
-}
-
-function buildImageCandidates(images) {
-  const out = [];
-  const seen = new Set();
-  const push = (src) => {
-    if (src && !seen.has(src)) {
-      seen.add(src);
-      out.push(src);
-    }
-  };
-  (images || []).filter(Boolean).slice(0, 12).forEach((raw) => {
-    const hd = toHighResUrl(raw);
-    push(hd);
-    push(raw);
-  });
-  return out;
+  return u
+    .replace(/(_ful|_thb|_mid|_sm|_xs)\.(jpg|jpeg|png|webp)(\?.*)?$/i, "_hd.$2$3")
+    .replace(/\/(thumb|thumbnail|small|medium)\//i, "/full/");
 }
 
 function el(tag, cls, text) {
@@ -199,71 +178,69 @@ function parseLotUrl(rawUrl) {
   return out;
 }
 
-function attachFallbackImage(img, candidates) {
-  const list = [...candidates];
-  if (!list.length) return;
-  img.referrerPolicy = "no-referrer";
-  img.decoding = "async";
-  img.onerror = () => {
-    list.shift();
-    if (list.length) img.src = list[0];
-    else img.remove();
-  };
-  img.src = list[0];
-}
-
 function renderGallery(images) {
-  const queue = buildImageCandidates(images);
+  const unique = [...new Set((images || []).filter(Boolean))].slice(0, 12);
   els.lotThumbs.replaceChildren();
   els.lotPhotoImg.style.display = "none";
   els.lotPhotoPlaceholder.style.display = "flex";
   els.lotThumbs.hidden = true;
 
-  if (!queue.length) return;
+  if (!unique.length) return;
 
-  const mainList = [...queue];
-  const setMain = (list) => {
-    const copy = [...list];
+  const items = unique.map((raw) => {
+    const hd = toHighResUrl(raw);
+    return hd && hd !== raw ? [hd, raw] : [raw];
+  });
+
+  const markThumb = (activeIndex) => {
+    [...els.lotThumbs.children].forEach((node, idx) => {
+      node.classList.toggle("is-selected", idx === activeIndex);
+    });
+  };
+
+  const setMain = (index) => {
+    const list = [...(items[index] || [])];
+    if (!list.length) return;
+    markThumb(index);
     els.lotPhotoImg.style.display = "block";
     els.lotPhotoPlaceholder.style.display = "none";
     els.lotPhotoImg.referrerPolicy = "no-referrer";
     els.lotPhotoImg.decoding = "async";
     els.lotPhotoImg.onerror = () => {
-      copy.shift();
-      if (copy.length) {
-        els.lotPhotoImg.src = copy[0];
+      list.shift();
+      if (list.length) {
+        els.lotPhotoImg.src = list[0];
       } else {
         els.lotPhotoImg.style.display = "none";
         els.lotPhotoPlaceholder.style.display = "flex";
       }
     };
-    els.lotPhotoImg.src = copy[0];
+    els.lotPhotoImg.src = list[0];
   };
 
-  setMain(mainList);
+  setMain(0);
 
-  const uniqueSources = [...new Set((images || []).filter(Boolean))].slice(1, 5);
-  uniqueSources.forEach((rawSrc) => {
-    const hd = toHighResUrl(rawSrc);
-    const candidates = hd !== rawSrc ? [hd, rawSrc] : [rawSrc];
+  items.forEach((candidates, idx) => {
+    const list = [...candidates];
     const img = el("img");
-    img.alt = "Фото лоту";
+    img.alt = `Ракурс ${idx + 1}`;
     img.loading = "eager";
-    img.addEventListener("click", () => setMain(candidates));
-    img.addEventListener("error", () => {
-      if (img.dataset.triedFallback !== "1" && candidates.length > 1) {
-        img.dataset.triedFallback = "1";
-        img.src = candidates[1];
-        return;
-      }
-      img.remove();
-      els.lotThumbs.hidden = els.lotThumbs.children.length === 0;
-    });
     img.referrerPolicy = "no-referrer";
     img.decoding = "async";
-    img.src = candidates[0];
+    img.addEventListener("click", () => setMain(idx));
+    img.addEventListener("error", () => {
+      list.shift();
+      if (list.length) {
+        img.src = list[0];
+      } else {
+        img.remove();
+        els.lotThumbs.hidden = els.lotThumbs.children.length === 0;
+      }
+    });
+    img.src = list[0];
     els.lotThumbs.append(img);
   });
+
   els.lotThumbs.hidden = els.lotThumbs.children.length === 0;
 }
 
