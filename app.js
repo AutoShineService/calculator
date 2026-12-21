@@ -18,6 +18,7 @@
     STATE_MAP,
     auctionFee,
     deliveryCost,
+    canadaFee,
     customs,
     pensionFund,
     tempSurcharge,
@@ -243,12 +244,14 @@
     const customsTotal = num(els.customsInput, 0);
 
     const autoPf = typeof pensionFund === "function"
-      ? pensionFund({ bid, customsTotal, engine })
+      ? pensionFund({ bid, auctionFee: fee, bodyType: selectedBodyType })
       : num(els.pfInput, CFG.defaults.pf);
     if (!manualPf && els.pfInput) {
       els.pfInput.value = bid > 0 ? autoPf : CFG.defaults.pf;
     }
     const pfTotal = num(els.pfInput, 0);
+
+    const canadaTotal = typeof canadaFee === "function" ? canadaFee(state, bid, fee) : 0;
 
     const v = {
       bid,
@@ -264,6 +267,7 @@
       pf: pfTotal,
       service: num(els.serviceInput),
       extra: num(els.extraSurchargeInput),
+      canada: canadaTotal,
     };
     if (els.totalCostDisplay) els.totalCostDisplay.textContent = fmt(sumTotal(v));
 
@@ -284,6 +288,7 @@
       ["Ставка", v.bid],
       ["Збір аукціону", v.auctionFee],
       ["Доставка до Klaipėda", v.delivery],
+      ["HST TAX (Канада)", v.canada],
       ["Страхування по фото з аукціону", v.insurance],
       ["Стоянка в Клайпеді", v.storage],
       ["Експедиція", v.expedition],
@@ -484,7 +489,7 @@
 
     const body = x.BodyClass || "";
     let hint = "";
-    if (/pickup/i.test(body)) hint = "За VIN це пікап — перевірте габарити (Pickup ×1.5).";
+    if (/pickup/i.test(body)) hint = "За VIN це пікап — перевірте габарити (Pickup +50% доставки).";
     else if (/motorcycle/i.test(body)) hint = "За VIN це мотоцикл — оберіть Motorcycle.";
     else if (/sport utility|crossover|suv|multi-purpose/i.test(body)) hint = "За VIN це SUV/кросовер — за потреби оберіть Crossover (+100$).";
     if (els.bodyHint) {
@@ -659,7 +664,19 @@
     if (!btn) return;
     selectedBodyType = btn.dataset.body;
     document.querySelectorAll(".body-btn").forEach((b) => b.classList.toggle("is-active", b === btn));
+    if (selectedBodyType === "motorcycle") {
+      if (els.expeditionInput) els.expeditionInput.value = "260";
+      if (els.towKlaipedaLvivInput) els.towKlaipedaLvivInput.value = "550";
+    } else {
+      if (els.expeditionInput && els.expeditionInput.value === "260") {
+        els.expeditionInput.value = String(CFG.defaults.expedition);
+      }
+      if (els.towKlaipedaLvivInput && els.towKlaipedaLvivInput.value === "550") {
+        els.towKlaipedaLvivInput.value = String(CFG.defaults.towKlaipedaLviv);
+      }
+    }
     manualDelivery = false;
+    manualPf = false;
     recalculate();
   });
 
@@ -700,6 +717,7 @@
   els.auctionFeeInput?.addEventListener("input", () => {
     manualAuctionFee = true;
     manualCustoms = false;
+    manualPf = false;
     recalculate();
   });
   els.deliveryKlaipedaInput?.addEventListener("input", () => {
@@ -709,7 +727,6 @@
   });
   els.customsInput?.addEventListener("input", () => {
     manualCustoms = true;
-    manualPf = false;
     recalculate();
   });
 
