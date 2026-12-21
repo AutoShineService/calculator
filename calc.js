@@ -18,7 +18,7 @@
     },
     bodyMultipliers: {
       standard: 1,
-      motorcycle: 0.75,
+      motorcycle: 1,
       crossover: 1,
       pickup: 1.5,
       non_standard: 2,
@@ -38,15 +38,15 @@
   const STATES = [
     ["AL", "Alabama", 1600, "US"],
     ["AK", "Alaska", 2200, "US"],
-    ["AZ", "Arizona", 1750, "US"],
+    ["AZ", "Arizona", 1760, "US"],
     ["AR", "Arkansas", 1600, "US"],
-    ["CA", "California", 1750, "US"],
-    ["CO", "Colorado", 1750, "US"],
+    ["CA", "California", 1760, "US"],
+    ["CO", "Colorado", 1760, "US"],
     ["CT", "Connecticut", 1550, "US"],
     ["DE", "Delaware", 1550, "US"],
     ["FL", "Florida", 1550, "US"],
     ["GA", "Georgia", 1600, "US"],
-    ["HI", "Hawaii", 2200, "US"],
+    ["HI", "Hawaii", 2270, "US"],
     ["ID", "Idaho", 1850, "US"],
     ["IL", "Illinois", 1600, "US"],
     ["IN", "Indiana", 1600, "US"],
@@ -63,10 +63,10 @@
     ["MO", "Missouri", 1650, "US"],
     ["MT", "Montana", 1850, "US"],
     ["NE", "Nebraska", 1650, "US"],
-    ["NV", "Nevada", 1750, "US"],
+    ["NV", "Nevada", 1760, "US"],
     ["NH", "New Hampshire", 1550, "US"],
     ["NJ", "New Jersey", 1550, "US"],
-    ["NM", "New Mexico", 1750, "US"],
+    ["NM", "New Mexico", 1760, "US"],
     ["NY", "New York", 1550, "US"],
     ["NC", "North Carolina", 1550, "US"],
     ["ND", "North Dakota", 1750, "US"],
@@ -155,7 +155,7 @@
       "expedition", "towKlaipedaLviv", "lvivKharkiv", "customs",
       "cert", "pf", "service", "extra",
     ];
-    return keys.reduce((acc, k) => acc + (Math.max(0, Number(v[k]) || 0)), 0);
+    return keys.reduce((acc, k) => acc + Math.max(0, Number(v[k]) || 0), 0);
   }
 
   window.AutoShineCalc = {
