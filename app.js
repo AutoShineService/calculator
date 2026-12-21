@@ -19,6 +19,7 @@
     auctionFee,
     deliveryCost,
     customs,
+    pensionFund,
     tempSurcharge,
     sumTotal,
   } = window.AutoShineCalc;
@@ -40,6 +41,7 @@
   let manualAuctionFee = false;
   let manualDelivery = false;
   let manualCustoms = false;
+  let manualPf = false;
   let autoSurcharge = false;
   let lastBreakdown = [];
   let scanToken = 0;
@@ -240,6 +242,14 @@
     if (!manualCustoms && els.customsInput) els.customsInput.value = auto.total;
     const customsTotal = num(els.customsInput, 0);
 
+    const autoPf = typeof pensionFund === "function"
+      ? pensionFund({ bid, customsTotal, engine })
+      : num(els.pfInput, CFG.defaults.pf);
+    if (!manualPf && els.pfInput) {
+      els.pfInput.value = bid > 0 ? autoPf : CFG.defaults.pf;
+    }
+    const pfTotal = num(els.pfInput, 0);
+
     const v = {
       bid,
       auctionFee: fee,
@@ -251,7 +261,7 @@
       lvivKharkiv: num(els.lvivKharkivInput),
       customs: customsTotal,
       cert: num(els.certInput),
-      pf: num(els.pfInput),
+      pf: pfTotal,
       service: num(els.serviceInput),
       extra: num(els.extraSurchargeInput),
     };
@@ -373,6 +383,7 @@
       els.bidInput.value = d.bid;
       manualAuctionFee = false;
       manualCustoms = false;
+      manualPf = false;
     }
     if (["gasoline", "diesel", "electric"].includes(d.engine) && els.engineSelect) {
       els.engineSelect.value = d.engine;
@@ -393,6 +404,7 @@
     renderWarnings(buildWarnings(d));
     applyTempSurcharge(title);
     manualCustoms = false;
+    manualPf = false;
     if (shouldRecalc) recalculate();
   }
 
@@ -408,6 +420,7 @@
     renderWarnings([]);
     applyTempSurcharge("");
     manualDelivery = false;
+    manualPf = false;
   }
 
   async function fetchRemote(url, notes) {
@@ -652,14 +665,23 @@
 
   [
     els.mandatoryInsuranceCheck, els.storageInput, els.expeditionInput, els.towKlaipedaLvivInput,
-    els.lvivKharkivInput, els.certInput, els.pfInput, els.serviceInput,
+    els.lvivKharkivInput, els.certInput, els.serviceInput,
   ].forEach((n) => {
     n?.addEventListener("input", recalculate);
     n?.addEventListener("change", recalculate);
   });
 
+  els.pfInput?.addEventListener("input", () => {
+    manualPf = true;
+    recalculate();
+  });
+
   [els.yearInput, els.engineSelect, els.volumeInput].forEach((n) => {
-    const handler = () => { manualCustoms = false; recalculate(); };
+    const handler = () => {
+      manualCustoms = false;
+      manualPf = false;
+      recalculate();
+    };
     n?.addEventListener("input", handler);
     n?.addEventListener("change", handler);
   });
@@ -672,6 +694,7 @@
   els.bidInput?.addEventListener("input", () => {
     manualAuctionFee = false;
     manualCustoms = false;
+    manualPf = false;
     recalculate();
   });
   els.auctionFeeInput?.addEventListener("input", () => {
@@ -686,6 +709,7 @@
   });
   els.customsInput?.addEventListener("input", () => {
     manualCustoms = true;
+    manualPf = false;
     recalculate();
   });
 
