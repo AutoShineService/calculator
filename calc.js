@@ -4,6 +4,9 @@
   const PRICING = {
     insurance: 450,
     defaultDelivery: 1600,
+    // Ориентир курса USD/UAH (декабрь 2026) и прожиточного минимума с 01.01.2026 (3328 грн)
+    usdToUah: 45.23,
+    minWage2026: 3328,
     defaults: {
       yearOffset: -4,
       volume: 2.0,
@@ -16,9 +19,26 @@
       service: 0,
       extra: 0,
     },
+    // Чем дальше штат от портов отправки (Восток дешевле, Центр/Запад и удалённые штаты дороже)
+    stateDelivery: {
+      // Восточное побережье / ближайшие к портам
+      NJ: 1520, NY: 1540, PA: 1550, MD: 1550, DE: 1550, VA: 1560, CT: 1560, MA: 1580,
+      RI: 1580, NH: 1600, VT: 1620, ME: 1650, NC: 1580, SC: 1580, GA: 1620, FL: 1600, DC: 1550,
+      // Юг и Средний Запад / центр
+      AL: 1660, MS: 1680, TN: 1680, KY: 1680, OH: 1660, IN: 1680, MI: 1720, IL: 1700,
+      WI: 1740, MN: 1780, IA: 1760, MO: 1740, AR: 1720, LA: 1700, TX: 1720, OK: 1780, KS: 1800,
+      // Равнины / горные штаты
+      NE: 1840, SD: 1880, ND: 1920, MT: 2050, WY: 2020, CO: 1980, NM: 1960, UT: 2020, ID: 2060,
+      // Западное побережье
+      AZ: 2080, NV: 2120, CA: 2285, OR: 2180, WA: 2220,
+      // Удалённые штаты
+      AK: 2550, HI: 2550,
+      // Канада
+      ON: 1880, QC: 1880, NB: 1920, NS: 1950, PE: 2000, MB: 1980, SK: 2040, AB: 2120, BC: 2260, NL: 2250,
+    },
     bodyMultipliers: {
       standard: 1,
-      motorcycle: 0.75,
+      motorcycle: 0.8,
       crossover: 1,
       pickup: 1.5,
       non_standard: 2,
@@ -35,69 +55,68 @@
     ],
   };
 
-  // Тарифы доставки до Клайпеды по географии штатов США и провинций Канады (ориентир 2026)
   const STATES = [
-    ["AL", "Alabama", 1600, "US"],
-    ["AK", "Alaska", 2270, "US"],
-    ["AZ", "Arizona", 1760, "US"],
-    ["AR", "Arkansas", 1600, "US"],
-    ["CA", "California", 1760, "US"],
-    ["CO", "Colorado", 1760, "US"],
-    ["CT", "Connecticut", 1550, "US"],
-    ["DE", "Delaware", 1550, "US"],
-    ["FL", "Florida", 1550, "US"],
-    ["GA", "Georgia", 1600, "US"],
-    ["HI", "Hawaii", 2270, "US"],
-    ["ID", "Idaho", 1850, "US"],
-    ["IL", "Illinois", 1600, "US"],
-    ["IN", "Indiana", 1600, "US"],
-    ["IA", "Iowa", 1650, "US"],
-    ["KS", "Kansas", 1650, "US"],
-    ["KY", "Kentucky", 1600, "US"],
-    ["LA", "Louisiana", 1600, "US"],
-    ["ME", "Maine", 1600, "US"],
-    ["MD", "Maryland", 1550, "US"],
-    ["MA", "Massachusetts", 1550, "US"],
-    ["MI", "Michigan", 1650, "US"],
-    ["MN", "Minnesota", 1650, "US"],
-    ["MS", "Mississippi", 1600, "US"],
-    ["MO", "Missouri", 1650, "US"],
-    ["MT", "Montana", 1850, "US"],
-    ["NE", "Nebraska", 1650, "US"],
-    ["NV", "Nevada", 1760, "US"],
-    ["NH", "New Hampshire", 1550, "US"],
-    ["NJ", "New Jersey", 1550, "US"],
-    ["NM", "New Mexico", 1760, "US"],
-    ["NY", "New York", 1550, "US"],
-    ["NC", "North Carolina", 1550, "US"],
-    ["ND", "North Dakota", 1750, "US"],
-    ["OH", "Ohio", 1600, "US"],
-    ["OK", "Oklahoma", 1650, "US"],
-    ["OR", "Oregon", 1850, "US"],
-    ["PA", "Pennsylvania", 1550, "US"],
-    ["RI", "Rhode Island", 1550, "US"],
-    ["SC", "South Carolina", 1550, "US"],
-    ["SD", "South Dakota", 1750, "US"],
-    ["TN", "Tennessee", 1600, "US"],
-    ["TX", "Texas", 1600, "US"],
-    ["UT", "Utah", 1800, "US"],
-    ["VT", "Vermont", 1600, "US"],
-    ["VA", "Virginia", 1550, "US"],
-    ["WA", "Washington", 1850, "US"],
-    ["WV", "West Virginia", 1600, "US"],
-    ["WI", "Wisconsin", 1650, "US"],
-    ["WY", "Wyoming", 1800, "US"],
-    ["DC", "District of Columbia", 1550, "US"],
-    ["ON", "Ontario", 1850, "CA"],
-    ["QC", "Quebec", 1850, "CA"],
-    ["BC", "British Columbia", 2100, "CA"],
-    ["AB", "Alberta", 2050, "CA"],
-    ["MB", "Manitoba", 1950, "CA"],
-    ["NS", "Nova Scotia", 1900, "CA"],
-    ["SK", "Saskatchewan", 2000, "CA"],
-    ["NB", "New Brunswick", 1900, "CA"],
-    ["NL", "Newfoundland", 2100, "CA"],
-    ["PE", "Prince Edward Island", 1950, "CA"],
+    ["AL", "Alabama", PRICING.stateDelivery.AL, "US"],
+    ["AK", "Alaska", PRICING.stateDelivery.AK, "US"],
+    ["AZ", "Arizona", PRICING.stateDelivery.AZ, "US"],
+    ["AR", "Arkansas", PRICING.stateDelivery.AR, "US"],
+    ["CA", "California", PRICING.stateDelivery.CA, "US"],
+    ["CO", "Colorado", PRICING.stateDelivery.CO, "US"],
+    ["CT", "Connecticut", PRICING.stateDelivery.CT, "US"],
+    ["DE", "Delaware", PRICING.stateDelivery.DE, "US"],
+    ["FL", "Florida", PRICING.stateDelivery.FL, "US"],
+    ["GA", "Georgia", PRICING.stateDelivery.GA, "US"],
+    ["HI", "Hawaii", PRICING.stateDelivery.HI, "US"],
+    ["ID", "Idaho", PRICING.stateDelivery.ID, "US"],
+    ["IL", "Illinois", PRICING.stateDelivery.IL, "US"],
+    ["IN", "Indiana", PRICING.stateDelivery.IN, "US"],
+    ["IA", "Iowa", PRICING.stateDelivery.IA, "US"],
+    ["KS", "Kansas", PRICING.stateDelivery.KS, "US"],
+    ["KY", "Kentucky", PRICING.stateDelivery.KY, "US"],
+    ["LA", "Louisiana", PRICING.stateDelivery.LA, "US"],
+    ["ME", "Maine", PRICING.stateDelivery.ME, "US"],
+    ["MD", "Maryland", PRICING.stateDelivery.MD, "US"],
+    ["MA", "Massachusetts", PRICING.stateDelivery.MA, "US"],
+    ["MI", "Michigan", PRICING.stateDelivery.MI, "US"],
+    ["MN", "Minnesota", PRICING.stateDelivery.MN, "US"],
+    ["MS", "Mississippi", PRICING.stateDelivery.MS, "US"],
+    ["MO", "Missouri", PRICING.stateDelivery.MO, "US"],
+    ["MT", "Montana", PRICING.stateDelivery.MT, "US"],
+    ["NE", "Nebraska", PRICING.stateDelivery.NE, "US"],
+    ["NV", "Nevada", PRICING.stateDelivery.NV, "US"],
+    ["NH", "New Hampshire", PRICING.stateDelivery.NH, "US"],
+    ["NJ", "New Jersey", PRICING.stateDelivery.NJ, "US"],
+    ["NM", "New Mexico", PRICING.stateDelivery.NM, "US"],
+    ["NY", "New York", PRICING.stateDelivery.NY, "US"],
+    ["NC", "North Carolina", PRICING.stateDelivery.NC, "US"],
+    ["ND", "North Dakota", PRICING.stateDelivery.ND, "US"],
+    ["OH", "Ohio", PRICING.stateDelivery.OH, "US"],
+    ["OK", "Oklahoma", PRICING.stateDelivery.OK, "US"],
+    ["OR", "Oregon", PRICING.stateDelivery.OR, "US"],
+    ["PA", "Pennsylvania", PRICING.stateDelivery.PA, "US"],
+    ["RI", "Rhode Island", PRICING.stateDelivery.RI, "US"],
+    ["SC", "South Carolina", PRICING.stateDelivery.SC, "US"],
+    ["SD", "South Dakota", PRICING.stateDelivery.SD, "US"],
+    ["TN", "Tennessee", PRICING.stateDelivery.TN, "US"],
+    ["TX", "Texas", PRICING.stateDelivery.TX, "US"],
+    ["UT", "Utah", PRICING.stateDelivery.UT, "US"],
+    ["VT", "Vermont", PRICING.stateDelivery.VT, "US"],
+    ["VA", "Virginia", PRICING.stateDelivery.VA, "US"],
+    ["WA", "Washington", PRICING.stateDelivery.WA, "US"],
+    ["WV", "West Virginia", PRICING.stateDelivery.WV, "US"],
+    ["WI", "Wisconsin", PRICING.stateDelivery.WI, "US"],
+    ["WY", "Wyoming", PRICING.stateDelivery.WY, "US"],
+    ["DC", "District of Columbia", PRICING.stateDelivery.DC, "US"],
+    ["ON", "Ontario", PRICING.stateDelivery.ON, "CA"],
+    ["QC", "Quebec", PRICING.stateDelivery.QC, "CA"],
+    ["BC", "British Columbia", PRICING.stateDelivery.BC, "CA"],
+    ["AB", "Alberta", PRICING.stateDelivery.AB, "CA"],
+    ["MB", "Manitoba", PRICING.stateDelivery.MB, "CA"],
+    ["NS", "Nova Scotia", PRICING.stateDelivery.NS, "CA"],
+    ["SK", "Saskatchewan", PRICING.stateDelivery.SK, "CA"],
+    ["NB", "New Brunswick", PRICING.stateDelivery.NB, "CA"],
+    ["NL", "Newfoundland", PRICING.stateDelivery.NL, "CA"],
+    ["PE", "Prince Edward Island", PRICING.stateDelivery.PE, "CA"],
   ];
 
   const STATE_MAP = Object.fromEntries(
@@ -117,7 +136,7 @@
     if (b < 5000) return 850;
     if (b < 6000) return 950;
     if (b < 8000) return 1100;
-    if (b < 10000) return 1250;
+    if (b < 10000) return 1075;
     return Math.round(b * 0.12);
   }
 
@@ -147,6 +166,17 @@
     return { duty, excise, vat, total: duty + excise + vat, manual: false };
   }
 
+  // Расчёт сбора в Пенсионный фонд при первой регистрации в Украине (2026)
+  function pensionFund({ bid, customsTotal, engine, usdToUah = PRICING.usdToUah, minWage = PRICING.minWage2026 }) {
+    const b = Math.max(0, Number(bid) || 0);
+    if (b <= 0 || engine === "electric") return 0;
+    const baseUsd = b + Math.max(0, Number(customsTotal) || 0);
+    const valueUah = baseUsd * (Number(usdToUah) || 45.23);
+    const mw = Number(minWage) || 3328;
+    const rate = valueUah <= 165 * mw ? 0.03 : (valueUah <= 290 * mw ? 0.04 : 0.05);
+    return Math.max(79, Math.round(baseUsd * rate));
+  }
+
   function tempSurcharge(title) {
     const text = String(title || "");
     return PRICING.tempSurcharges.reduce((sum, item) => (item.pattern.test(text) ? sum + item.amount : sum), 0);
@@ -168,6 +198,7 @@
     auctionFee,
     deliveryCost,
     customs,
+    pensionFund,
     tempSurcharge,
     sumTotal,
   };
