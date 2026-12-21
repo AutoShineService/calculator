@@ -241,11 +241,19 @@
     const customsTotal = num(els.customsInput, 0);
 
     const v = {
-      bid, auctionFee: fee, delivery, insurance,
-      storage: num(els.storageInput), expedition: num(els.expeditionInput),
-      towKlaipedaLviv: num(els.towKlaipedaLvivInput), lvivKharkiv: num(els.lvivKharkivInput),
-      customs: customsTotal, cert: num(els.certInput), pf: num(els.pfInput),
-      service: num(els.serviceInput), extra: num(els.extraSurchargeInput),
+      bid,
+      auctionFee: fee,
+      delivery,
+      insurance,
+      storage: num(els.storageInput),
+      expedition: num(els.expeditionInput),
+      towKlaipedaLviv: num(els.towKlaipedaLvivInput),
+      lvivKharkiv: num(els.lvivKharkivInput),
+      customs: customsTotal,
+      cert: num(els.certInput),
+      pf: num(els.pfInput),
+      service: num(els.serviceInput),
+      extra: num(els.extraSurchargeInput),
     };
     if (els.totalCostDisplay) els.totalCostDisplay.textContent = fmt(sumTotal(v));
 
