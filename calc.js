@@ -18,7 +18,7 @@
     },
     bodyMultipliers: {
       standard: 1,
-      motorcycle: 1,
+      motorcycle: 0.75,
       crossover: 1,
       pickup: 1.5,
       non_standard: 2,
@@ -37,7 +37,7 @@
 
   const STATES = [
     ["AL", "Alabama", 1600, "US"],
-    ["AK", "Alaska", 2200, "US"],
+    ["AK", "Alaska", 2270, "US"],
     ["AZ", "Arizona", 1760, "US"],
     ["AR", "Arkansas", 1600, "US"],
     ["CA", "California", 1760, "US"],
@@ -136,8 +136,10 @@
       return { duty: 0, excise: 0, vat: 0, total: 0, manual: false };
     }
     const age = Math.max(1, Math.min(15, nowYear - (Number(year) || nowYear)));
-    const baseRate = engine === "diesel" ? 75 : 50;
     const vol = Math.max(0.5, Number(volume) || 2.0);
+    const baseRate = engine === "diesel"
+      ? (vol > 3.5 ? 150 : 75)
+      : (vol > 3.0 ? 100 : 50);
     const duty = Math.round(b * 0.1);
     const excise = Math.round(baseRate * vol * age);
     const vat = Math.round((b + (Number(fee) || 0) + (Number(delivery) || 0) + (Number(insurance) || 0) + duty + excise) * 0.2);
