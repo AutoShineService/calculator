@@ -4,9 +4,7 @@
   const PRICING = {
     insurance: 450,
     defaultDelivery: 1600,
-    // Ориентир курса USD/UAH (декабрь 2026) и прожиточного минимума с 01.01.2026 (3328 грн)
     usdToUah: 45.23,
-    minWage2026: 3328,
     defaults: {
       yearOffset: -4,
       volume: 2.0,
@@ -19,29 +17,22 @@
       service: 0,
       extra: 0,
     },
-    // Чем дальше штат от портов отправки (Восток дешевле, Центр/Запад и удалённые штаты дороже)
     stateDelivery: {
-      // Восточное побережье / ближайшие к портам
       NJ: 1520, NY: 1540, PA: 1550, MD: 1550, DE: 1550, VA: 1560, CT: 1560, MA: 1580,
       RI: 1580, NH: 1600, VT: 1620, ME: 1650, NC: 1580, SC: 1580, GA: 1620, FL: 1600, DC: 1550,
-      // Юг и Средний Запад / центр
       AL: 1660, MS: 1680, TN: 1680, KY: 1680, OH: 1660, IN: 1680, MI: 1720, IL: 1700,
       WI: 1740, MN: 1780, IA: 1760, MO: 1740, AR: 1720, LA: 1700, TX: 1720, OK: 1780, KS: 1800,
-      // Равнины / горные штаты
       NE: 1840, SD: 1880, ND: 1920, MT: 2050, WY: 2020, CO: 1980, NM: 1960, UT: 2020, ID: 2060,
-      // Западное побережье
       AZ: 2080, NV: 2120, CA: 2285, OR: 2180, WA: 2220,
-      // Удалённые штаты
       AK: 2550, HI: 2550,
-      // Канада
       ON: 1880, QC: 1880, NB: 1920, NS: 1950, PE: 2000, MB: 1980, SK: 2040, AB: 2120, BC: 2260, NL: 2250,
     },
     bodyMultipliers: {
       standard: 1,
-      motorcycle: 0.8,
+      motorcycle: 1,
       crossover: 1,
-      pickup: 1.5,
-      non_standard: 2,
+      pickup: 1,
+      non_standard: 1,
     },
     bodyFlatAdd: {
       standard: 0,
@@ -142,9 +133,20 @@
 
   function deliveryCost(stateCode, bodyType = "standard") {
     const base = STATE_MAP[stateCode]?.price ?? PRICING.defaultDelivery;
-    const mult = PRICING.bodyMultipliers[bodyType] ?? 1;
-    const flat = PRICING.bodyFlatAdd[bodyType] ?? 0;
-    return Math.round(base * mult + flat);
+    if (bodyType === "pickup") return Math.round(base + base * 0.5);
+    if (bodyType === "non_standard") return Math.round(base * 2);
+    if (bodyType === "crossover") return Math.round(base + 100);
+    return Math.round(base);
+  }
+
+  function canadaFee(stateCode, bid, fee) {
+    const st = STATE_MAP[stateCode];
+    if (!st || st.region !== "CA") return 0;
+    const b = Math.max(0, Number(bid) || 0);
+    const totalBidAndFee = b + Math.max(0, Number(fee) || 0);
+    if (totalBidAndFee < 20000) return 300;
+    if (totalBidAndFee <= 30000) return 400;
+    return Math.round(b * 0.025);
   }
 
   function customs({ bid, auctionFee: fee, delivery, insurance, year, engine, volume, nowYear = new Date().getFullYear() }) {
@@ -166,15 +168,13 @@
     return { duty, excise, vat, total: duty + excise + vat, manual: false };
   }
 
-  // Расчёт сбора в Пенсионный фонд при первой регистрации в Украине (2026)
-  function pensionFund({ bid, customsTotal, engine, usdToUah = PRICING.usdToUah, minWage = PRICING.minWage2026 }) {
+  function pensionFund({ bid, auctionFee: fee = 0, bodyType = "standard", usdToUah = PRICING.usdToUah }) {
     const b = Math.max(0, Number(bid) || 0);
-    if (b <= 0 || engine === "electric") return 0;
-    const baseUsd = b + Math.max(0, Number(customsTotal) || 0);
-    const valueUah = baseUsd * (Number(usdToUah) || 45.23);
-    const mw = Number(minWage) || 3328;
-    const rate = valueUah <= 165 * mw ? 0.03 : (valueUah <= 290 * mw ? 0.04 : 0.05);
-    return Math.max(79, Math.round(baseUsd * rate));
+    if (b <= 0) return 0;
+    if (bodyType === "motorcycle") return 40;
+    const uah = b * (Number(usdToUah) || PRICING.usdToUah);
+    const rate = uah < 346830 ? 0.03 : (uah < 609580 ? 0.04 : 0.05);
+    return Math.ceil((b + (Number(fee) || 0) + 1000) * rate) + 35;
   }
 
   function tempSurcharge(title) {
@@ -186,7 +186,7 @@
     const keys = [
       "bid", "auctionFee", "delivery", "insurance", "storage",
       "expedition", "towKlaipedaLviv", "lvivKharkiv", "customs",
-      "cert", "pf", "service", "extra",
+      "cert", "pf", "service", "extra", "canada",
     ];
     return keys.reduce((acc, k) => acc + Math.max(0, Number(v[k]) || 0), 0);
   }
@@ -197,6 +197,7 @@
     STATE_MAP,
     auctionFee,
     deliveryCost,
+    canadaFee,
     customs,
     pensionFund,
     tempSurcharge,
