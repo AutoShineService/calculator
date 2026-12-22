@@ -33,6 +33,22 @@ US_STATES = set(
 CA_PROVINCES = set("ON QC BC AB MB NS SK NB NL PE".split())
 KNOWN_STATES = US_STATES | CA_PROVINCES
 
+STATE_NAME_TO_CODE = {
+    "alabama": "AL", "alaska": "AK", "arizona": "AZ", "arkansas": "AR", "california": "CA",
+    "colorado": "CO", "connecticut": "CT", "delaware": "DE", "florida": "FL", "georgia": "GA",
+    "hawaii": "HI", "idaho": "ID", "illinois": "IL", "indiana": "IN", "iowa": "IA",
+    "kansas": "KS", "kentucky": "KY", "louisiana": "LA", "maine": "ME", "maryland": "MD",
+    "massachusetts": "MA", "michigan": "MI", "minnesota": "MN", "mississippi": "MS", "missouri": "MO",
+    "montana": "MT", "nebraska": "NE", "nevada": "NV", "new hampshire": "NH", "new jersey": "NJ",
+    "new mexico": "NM", "new york": "NY", "north carolina": "NC", "north dakota": "ND", "ohio": "OH",
+    "oklahoma": "OK", "oregon": "OR", "pennsylvania": "PA", "rhode island": "RI", "south carolina": "SC",
+    "south dakota": "SD", "tennessee": "TN", "texas": "TX", "utah": "UT", "vermont": "VT",
+    "virginia": "VA", "washington": "WA", "west virginia": "WV", "wisconsin": "WI", "wyoming": "WY",
+    "district of columbia": "DC", "ontario": "ON", "quebec": "QC", "british columbia": "BC",
+    "alberta": "AB", "manitoba": "MB", "nova scotia": "NS", "saskatchewan": "SK",
+    "new brunswick": "NB", "newfoundland": "NL", "prince edward island": "PE",
+}
+
 BAD_URL_PATTERNS = re.compile(
     r"(^|/|_|-)(logo|icon|sprite|avatar|banner|badge|watermark|placeholder|blank|spacer|favicon|thumb_blank|no-image|nophoto)(/|_|-|\.|\?|$)",
     re.I,
@@ -77,6 +93,26 @@ def _normalize_incoming_url(raw_url: str) -> str:
     if not s:
         return ""
     return re.sub(r"/VehilceDetail/", "/VehicleDetail/", s, flags=re.I)
+
+
+def _extract_state_from_text(text: str) -> str:
+    if not text:
+        return ""
+    m_paren = re.search(r"\(([A-Za-z\s]{2,25})\)", text)
+    if m_paren:
+        inner = m_paren.group(1).strip().lower()
+        if inner.upper() in KNOWN_STATES:
+            return inner.upper()
+        if inner in STATE_NAME_TO_CODE:
+            return STATE_NAME_TO_CODE[inner]
+    m_code = re.search(r"(?:,\s*|\b)([A-Z]{2})\b", text)
+    if m_code and m_code.group(1).upper() in KNOWN_STATES:
+        return m_code.group(1).upper()
+    low = text.lower()
+    for name, code in STATE_NAME_TO_CODE.items():
+        if re.search(rf"\b{re.escape(name)}\b", low):
+            return code
+    return ""
 
 
 def _extract_lot_info_from_url(url: str) -> dict[str, Any]:
@@ -433,7 +469,7 @@ def _extract_json_blobs(soup: BeautifulSoup) -> list[Any]:
     return blobs
 
 
-def _parse_iaai_html(html_text: str, base_url: str) -> dict[str, Any] | None:
+def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "") -> dict[str, Any] | None:
     if not html_text or len(html_text) < 300:
         return None
     soup = BeautifulSoup(html_text, "html.parser")
@@ -446,6 +482,8 @@ def _parse_iaai_html(html_text: str, base_url: str) -> dict[str, Any] | None:
     odometer = ""
     bid = 0
     state = ""
+    fuel_raw = ""
+    volume = 0.0
 
     for blob in blobs:
         if not vin:
@@ -478,14 +516,36 @@ def _parse_iaai_html(html_text: str, base_url: str) -> dict[str, Any] | None:
                     bid = int(float(nums[0]))
         if not state:
             st_cand = _deep_find(blob, "State", "state", "StateCode", "LocationState", "YardState")
-            if isinstance(st_cand, str) and st_cand.strip().upper() in KNOWN_STATES:
-                state = st_cand.strip().upper()
+            if isinstance(st_cand, str):
+                extracted = _extract_state_from_text(st_cand)
+                if extracted:
+                    state = extracted
+        if not fuel_raw:
+            f_cand = _deep_find(blob, "Fuel", "FuelType", "fuel", "fuel_type")
+            if isinstance(f_cand, str) and f_cand.strip():
+                fuel_raw = f_cand.strip()
+        if volume <= 0:
+            eng_cand = _deep_find(blob, "Engine", "EngineDescription", "engine", "Displacement")
+            if isinstance(eng_cand, str) and eng_cand.strip():
+                volume = _parse_volume(eng_cand)
 
     page_text = soup.get_text(" ", strip=True)
     if not vin:
         vm = VIN_IN_TEXT_RE.search(page_text.upper())
         if vm:
             vin = vm.group(0)
+
+    if not state:
+        state = _extract_state_from_text(page_text)
+
+    if volume <= 0:
+        volume = _parse_volume(page_text)
+
+    if not fuel_raw:
+        if re.search(r"\b(diesel|gasoline|hybrid|electric)\b", page_text, re.I):
+            fm = re.search(r"\b(diesel|gasoline|hybrid|electric)\b", page_text, re.I)
+            if fm:
+                fuel_raw = fm.group(1)
 
     og_title = ""
     og_t = soup.find("meta", property="og:title") or soup.find("meta", attrs={"name": "title"})
@@ -523,10 +583,12 @@ def _parse_iaai_html(html_text: str, base_url: str) -> dict[str, Any] | None:
     if not title and og_title:
         title = re.sub(r"\s*\|\s*IAAI.*$", "", og_title, flags=re.I).strip().upper()
 
-    if not any([vin, title, images, bid, odometer]):
+    if not any([vin, title, images, bid, odometer, state, volume]):
         return None
 
     details = []
+    if lot_number:
+        details.append({"label": "Лот / Stock", "value": lot_number})
     if odometer:
         details.append({"label": "Пробіг", "value": odometer})
 
@@ -537,6 +599,8 @@ def _parse_iaai_html(html_text: str, base_url: str) -> dict[str, Any] | None:
         "make": make,
         "model": model,
         "vin": vin,
+        "engine": _fuel_to_engine(fuel_raw) if fuel_raw else "",
+        "volume": volume,
         "state": state,
         "region": "CA" if state in CA_PROVINCES else "US",
         "bid": bid,
@@ -546,32 +610,42 @@ def _parse_iaai_html(html_text: str, base_url: str) -> dict[str, Any] | None:
     }
 
 
-async def _fetch_iaai(client: httpx.AsyncClient, url: str) -> tuple[dict[str, Any] | None, str]:
+async def _fetch_iaai(client: httpx.AsyncClient, url: str, lot_number: str = "") -> tuple[dict[str, Any] | None, str]:
     clean_url = _normalize_incoming_url(url)
-    resp = None
-    try:
-        resp = await _get(client, clean_url, "https://www.iaai.com/", timeout=20.0, render=False)
-        print(f"[IAAI] render=False status={resp.status_code} len={len(resp.text)} head={resp.text[:250]!r}")
-    except httpx.HTTPError as e:
-        print(f"[IAAI] render=False error={e}")
+    candidate_urls = [clean_url]
+    if lot_number and "iaai24.com" in clean_url.lower():
+        official_url = f"https://www.iaai.com/VehicleDetail/{lot_number}~US"
+        if official_url not in candidate_urls:
+            candidate_urls.append(official_url)
 
-    parsed_data = None
-    if resp is not None and resp.status_code == 200:
-        parsed_data = _parse_iaai_html(resp.text, clean_url)
-
-    if not parsed_data and SCRAPER_API_KEY:
+    last_status = 0
+    for target_url in candidate_urls:
+        resp = None
         try:
-            r_render = await _get(client, clean_url, "https://www.iaai.com/", timeout=28.0, render=True)
-            print(f"[IAAI] render=True status={r_render.status_code} len={len(r_render.text)} head={r_render.text[:250]!r}")
-            if r_render.status_code == 200:
-                parsed_data = _parse_iaai_html(r_render.text, clean_url)
+            resp = await _get(client, target_url, "https://www.iaai.com/", timeout=20.0, render=False)
+            last_status = resp.status_code
+            print(f"[IAAI] url={target_url} render=False status={resp.status_code} len={len(resp.text)} head={resp.text[:200]!r}")
         except httpx.HTTPError as e:
-            print(f"[IAAI] render=True error={e}")
+            print(f"[IAAI] url={target_url} render=False error={e}")
 
-    if parsed_data:
-        return parsed_data, ""
+        if resp is not None and resp.status_code == 200:
+            parsed_data = _parse_iaai_html(resp.text, target_url, lot_number)
+            if parsed_data:
+                return parsed_data, ""
 
-    if resp is not None and resp.status_code in (401, 403, 429):
+        if SCRAPER_API_KEY:
+            try:
+                r_render = await _get(client, target_url, "https://www.iaai.com/", timeout=28.0, render=True)
+                last_status = r_render.status_code
+                print(f"[IAAI] url={target_url} render=True status={r_render.status_code} len={len(r_render.text)} head={r_render.text[:200]!r}")
+                if r_render.status_code == 200:
+                    parsed_data = _parse_iaai_html(r_render.text, target_url, lot_number)
+                    if parsed_data:
+                        return parsed_data, ""
+            except httpx.HTTPError as e:
+                print(f"[IAAI] url={target_url} render=True error={e}")
+
+    if last_status in (401, 403, 429):
         return None, "blocked"
     return None, "blocked"
 
@@ -723,7 +797,7 @@ async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
                     raw, reason = await _fetch_copart(client, base["lot_number"], base["domain"])
                     fetched = _normalize_copart(raw, base["lot_number"], base["domain"]) if raw else None
                 else:
-                    fetched, reason = await _fetch_iaai(client, url)
+                    fetched, reason = await _fetch_iaai(client, url, base["lot_number"])
             if fetched:
                 _cache_put(cache_key, fetched)
         if fetched:
