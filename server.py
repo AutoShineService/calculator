@@ -19,7 +19,7 @@ WEB_FILES = {"index.html", "app.js", "calc.js", "styles.css", "logo.png"}
 
 ALLOWED_ORIGINS = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()]
 SCRAPER_API_KEY = os.getenv("SCRAPER_API_KEY", "").strip()
-SCRAPER_PARAMS = os.getenv("SCRAPER_PARAMS", "premium=true&country_code=us").strip()
+SCRAPER_PARAMS = os.getenv("SCRAPER_PARAMS", "country_code=us").strip()
 PROXY_URL = os.getenv("PROXY_URL", "").strip() or None
 ENABLE_DEBUG = os.getenv("ENABLE_DEBUG") == "1"
 
@@ -76,8 +76,7 @@ def _normalize_incoming_url(raw_url: str) -> str:
     s = (raw_url or "").strip()
     if not s:
         return ""
-    s = re.sub(r"/VehilceDetail/", "/VehicleDetail/", s, flags=re.I)
-    return s
+    return re.sub(r"/VehilceDetail/", "/VehicleDetail/", s, flags=re.I)
 
 
 def _extract_lot_info_from_url(url: str) -> dict[str, Any]:
@@ -418,7 +417,7 @@ def _extract_json_blobs(soup: BeautifulSoup) -> list[Any]:
         if not raw or len(raw) < 4:
             continue
         txt = raw.strip()
-        if sc.get("id") == "ProductDetailsVM" or sc.get("id") == "__NEXT_DATA__" or (sc.get("type") or "").lower() == "application/json":
+        if sc.get("id") in ("ProductDetailsVM", "__NEXT_DATA__") or (sc.get("type") or "").lower() == "application/json":
             try:
                 blobs.append(json.loads(txt))
                 continue
@@ -549,10 +548,12 @@ def _parse_iaai_html(html_text: str, base_url: str) -> dict[str, Any] | None:
 
 async def _fetch_iaai(client: httpx.AsyncClient, url: str) -> tuple[dict[str, Any] | None, str]:
     clean_url = _normalize_incoming_url(url)
+    resp = None
     try:
         resp = await _get(client, clean_url, "https://www.iaai.com/", timeout=20.0, render=False)
-    except httpx.HTTPError:
-        resp = None
+        print(f"[IAAI] render=False status={resp.status_code} len={len(resp.text)} head={resp.text[:250]!r}")
+    except httpx.HTTPError as e:
+        print(f"[IAAI] render=False error={e}")
 
     parsed_data = None
     if resp is not None and resp.status_code == 200:
@@ -561,10 +562,11 @@ async def _fetch_iaai(client: httpx.AsyncClient, url: str) -> tuple[dict[str, An
     if not parsed_data and SCRAPER_API_KEY:
         try:
             r_render = await _get(client, clean_url, "https://www.iaai.com/", timeout=28.0, render=True)
+            print(f"[IAAI] render=True status={r_render.status_code} len={len(r_render.text)} head={r_render.text[:250]!r}")
             if r_render.status_code == 200:
                 parsed_data = _parse_iaai_html(r_render.text, clean_url)
-        except httpx.HTTPError:
-            pass
+        except httpx.HTTPError as e:
+            print(f"[IAAI] render=True error={e}")
 
     if parsed_data:
         return parsed_data, ""
