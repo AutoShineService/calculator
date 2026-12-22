@@ -55,6 +55,7 @@ BAD_URL_PATTERNS = re.compile(
 )
 VIN_RE = re.compile(r"^[A-HJ-NPR-Z0-9]{17}$", re.I)
 VIN_IN_TEXT_RE = re.compile(r"\b[A-HJ-NPR-Z0-9]{17}\b")
+MASKED_VIN_RE = re.compile(r"\b[A-HJ-NPR-Z0-9]{4,14}\*{2,10}[A-HJ-NPR-Z0-9*]*\b")
 
 app = FastAPI(title="AutoShine Import API")
 app.add_middleware(
@@ -461,7 +462,7 @@ def _extract_json_blobs(soup: BeautifulSoup) -> list[Any]:
                 pass
         for m in re.finditer(r"\{[^{}]{20,}\}", txt):
             snippet = m.group(0)
-            if any(k in snippet.lower() for k in ("vin", "year", "make", "model", "odometer", "bid", "state")):
+            if any(k in snippet.lower() for k in ("vin", "year", "make", "model", "odometer", "bid", "state", "stock")):
                 try:
                     blobs.append(json.loads(snippet))
                 except ValueError:
@@ -476,20 +477,32 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "") -> dic
     blobs = _extract_json_blobs(soup)
 
     vin = ""
+    masked_vin = ""
     year = None
     make = ""
     model = ""
     odometer = ""
     bid = 0
     state = ""
+    location_text = ""
     fuel_raw = ""
     volume = 0.0
+    primary_damage = ""
+    secondary_damage = ""
+    doc_type = ""
 
     for blob in blobs:
         if not vin:
             v_cand = _deep_find(blob, "VIN", "vin", "vinCode", "vin_code")
-            if isinstance(v_cand, str) and VIN_IN_TEXT_RE.search(v_cand.upper()):
-                vin = VIN_IN_TEXT_RE.search(v_cand.upper()).group(0)
+            if isinstance(v_cand, str):
+                up = v_cand.upper().strip()
+                m_full = VIN_IN_TEXT_RE.search(up)
+                if m_full:
+                    vin = m_full.group(0)
+                elif not masked_vin:
+                    m_mask = MASKED_VIN_RE.search(up)
+                    if m_mask:
+                        masked_vin = m_mask.group(0)
         if year is None:
             y_cand = _deep_find(blob, "Year", "year", "modelYear", "model_year")
             if y_cand is not None and re.fullmatch(r"(19|20)\d{2}", str(y_cand).strip()):
@@ -514,6 +527,10 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "") -> dic
                 nums = re.findall(r"\d+(?:\.\d+)?", b_cand.replace(",", ""))
                 if nums and float(nums[0]) > 0:
                     bid = int(float(nums[0]))
+        if not location_text:
+            loc_cand = _deep_find(blob, "Location", "location", "BranchName", "SaleLocation", "YardName")
+            if isinstance(loc_cand, str) and loc_cand.strip():
+                location_text = loc_cand.strip()
         if not state:
             st_cand = _deep_find(blob, "State", "state", "StateCode", "LocationState", "YardState")
             if isinstance(st_cand, str):
@@ -528,13 +545,31 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "") -> dic
             eng_cand = _deep_find(blob, "Engine", "EngineDescription", "engine", "Displacement")
             if isinstance(eng_cand, str) and eng_cand.strip():
                 volume = _parse_volume(eng_cand)
+        if not primary_damage:
+            pd_cand = _deep_find(blob, "PrimaryDamage", "primary_damage", "Damage")
+            if isinstance(pd_cand, str) and pd_cand.strip():
+                primary_damage = pd_cand.strip()
+        if not secondary_damage:
+            sd_cand = _deep_find(blob, "SecondaryDamage", "secondary_damage")
+            if isinstance(sd_cand, str) and sd_cand.strip():
+                secondary_damage = sd_cand.strip()
+        if not doc_type:
+            dt_cand = _deep_find(blob, "Title", "TitleDoc", "LossType", "doc_type")
+            if isinstance(dt_cand, str) and dt_cand.strip():
+                doc_type = dt_cand.strip()
 
     page_text = soup.get_text(" ", strip=True)
     if not vin:
         vm = VIN_IN_TEXT_RE.search(page_text.upper())
         if vm:
             vin = vm.group(0)
+    if not masked_vin:
+        mm = MASKED_VIN_RE.search(page_text.upper())
+        if mm:
+            masked_vin = mm.group(0)
 
+    if not state and location_text:
+        state = _extract_state_from_text(location_text)
     if not state:
         state = _extract_state_from_text(page_text)
 
@@ -542,15 +577,17 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "") -> dic
         volume = _parse_volume(page_text)
 
     if not fuel_raw:
-        if re.search(r"\b(diesel|gasoline|hybrid|electric)\b", page_text, re.I):
-            fm = re.search(r"\b(diesel|gasoline|hybrid|electric)\b", page_text, re.I)
-            if fm:
-                fuel_raw = fm.group(1)
+        fm = re.search(r"\b(diesel|gasoline|hybrid|electric)\b", page_text, re.I)
+        if fm:
+            fuel_raw = fm.group(1)
 
     og_title = ""
     og_t = soup.find("meta", property="og:title") or soup.find("meta", attrs={"name": "title"})
     if og_t and og_t.get("content"):
         og_title = str(og_t["content"]).strip()
+
+    if not og_title and soup.title and soup.title.string:
+        og_title = str(soup.title.string).strip()
 
     if year is None and og_title:
         ym = re.search(r"\b(19|20)\d{2}\b", og_title)
@@ -581,16 +618,28 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "") -> dic
 
     title = " ".join(x for x in (str(year or ""), make, model) if x).upper().strip()
     if not title and og_title:
-        title = re.sub(r"\s*\|\s*IAAI.*$", "", og_title, flags=re.I).strip().upper()
+        cleaned_og = re.sub(r"\s*[\|\-]\s*IAAI.*$", "", og_title, flags=re.I).strip()
+        if not re.search(r"live\s+auctions|auction\s+calendar|sign\s+in|log\s+in", cleaned_og, re.I):
+            title = cleaned_og.upper()
 
-    if not any([vin, title, images, bid, odometer, state, volume]):
+    if not any([vin, masked_vin, title, images, bid, odometer, state, volume]):
         return None
 
     details = []
     if lot_number:
         details.append({"label": "Лот / Stock", "value": lot_number})
+    if masked_vin and not vin:
+        details.append({"label": "VIN (частковий на аукціоні)", "value": masked_vin})
+    if location_text:
+        details.append({"label": "Майданчик / Локація", "value": location_text})
     if odometer:
         details.append({"label": "Пробіг", "value": odometer})
+    if primary_damage:
+        details.append({"label": "Основне пошкодження", "value": primary_damage})
+    if secondary_damage:
+        details.append({"label": "Додаткове пошкодження", "value": secondary_damage})
+    if doc_type:
+        details.append({"label": "Документи", "value": doc_type})
 
     return {
         "auction": "IAAI",
@@ -604,6 +653,9 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "") -> dic
         "state": state,
         "region": "CA" if state in CA_PROVINCES else "US",
         "bid": bid,
+        "primary_damage": primary_damage,
+        "secondary_damage": secondary_damage,
+        "doc_type": doc_type,
         "image_url": images[0] if images else "",
         "images": images[:12],
         "details": details,
@@ -612,11 +664,14 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "") -> dic
 
 async def _fetch_iaai(client: httpx.AsyncClient, url: str, lot_number: str = "") -> tuple[dict[str, Any] | None, str]:
     clean_url = _normalize_incoming_url(url)
-    candidate_urls = [clean_url]
+    candidate_urls: list[str] = []
     if lot_number and "iaai24.com" in clean_url.lower():
-        official_url = f"https://www.iaai.com/VehicleDetail/{lot_number}~US"
-        if official_url not in candidate_urls:
-            candidate_urls.append(official_url)
+        candidate_urls.append(f"https://www.iaai.com/VehicleDetail/{lot_number}~US")
+    candidate_urls.append(clean_url)
+    if lot_number and "iaai.com" in clean_url.lower() and "~" not in clean_url:
+        alt_url = f"https://www.iaai.com/VehicleDetail/{lot_number}~US"
+        if alt_url not in candidate_urls:
+            candidate_urls.append(alt_url)
 
     last_status = 0
     for target_url in candidate_urls:
