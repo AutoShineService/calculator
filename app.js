@@ -50,8 +50,93 @@
   const known = { volume: false, fuel: false, year: false };
 
   function num(input, fallback = 0) {
-    const v = parseFloat(input?.value);
+    const v = parseFloat(String(input?.value ?? "").replace(",", "."));
     return Number.isFinite(v) && v >= 0 ? v : fallback;
+  }
+
+  function parseNumber(val) {
+    if (typeof val === "number") return Number.isFinite(val) ? val : 0;
+    if (typeof val !== "string") return 0;
+    const cleaned = val.replace(/[^0-9.,-]/g, "").replace(",", ".");
+    const n = parseFloat(cleaned);
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  function normalizeEngine(rawEngine, rawFuel) {
+    const src = `${rawEngine || ""} ${rawFuel || ""}`.toLowerCase();
+    if (/diesel|дизел/i.test(src)) return "diesel";
+    if (/electric|elect|ev\b|електр/i.test(src) && !/gas|petrol|hybrid|бенз/i.test(src)) return "electric";
+    return "gasoline";
+  }
+
+  function normalizeStateCode(rawState, rawLocation) {
+    const direct = String(rawState || "").trim().toUpperCase();
+    if (direct && STATE_MAP[direct]) return direct;
+
+    const loc = String(rawLocation || "").toLowerCase();
+    if (!loc) return "";
+
+    const twoLetterMatch = loc.match(/\b([a-z]{2})\b/i);
+    if (twoLetterMatch && STATE_MAP[twoLetterMatch[1].toUpperCase()]) {
+      return twoLetterMatch[1].toUpperCase();
+    }
+
+    for (const [code, name] of STATES) {
+      if (loc.includes(name.toLowerCase())) return code;
+    }
+    return "";
+  }
+
+  function normalizeLotUrl(rawUrl) {
+    const trimmed = String(rawUrl || "").trim();
+    if (!trimmed) return "";
+    const fixedPath = trimmed.replace(/\/VehilceDetail\//i, "/VehicleDetail/");
+    try {
+      const u = new URL(fixedPath);
+      u.pathname = u.pathname.replace(/\/VehilceDetail\//i, "/VehicleDetail/");
+      return u.toString();
+    } catch {
+      return fixedPath;
+    }
+  }
+
+  function normalizeLotPayload(raw) {
+    if (!raw || typeof raw !== "object") return {};
+    const src = raw.lot || raw.data || raw.info || raw;
+    const images = Array.isArray(raw.images)
+      ? raw.images
+      : Array.isArray(src.images)
+        ? src.images
+        : Array.isArray(src.photos)
+          ? src.photos
+          : Array.isArray(src.photo_urls)
+            ? src.photo_urls
+            : [];
+
+    const bidCandidate = parseNumber(
+      raw.bid ?? src.bid ?? raw.price ?? src.price ?? src.current_bid ?? src.high_bid ?? src.buy_it_now
+    );
+
+    return {
+      lot_number: src.lot_number || raw.lot_number || src.lotId || "",
+      title: src.title || raw.title || [src.year, src.make, src.model, src.trim].filter(Boolean).join(" ").trim(),
+      vin: String(src.vin || raw.vin || src.vin_code || "").trim().toUpperCase(),
+      year: parseInt(src.year || raw.year || src.model_year, 10) || null,
+      bid: bidCandidate > 0 ? bidCandidate : 0,
+      engine: normalizeEngine(src.engine || raw.engine, src.fuel || src.fuel_type || raw.fuel_type),
+      volume: src.volume ?? raw.volume ?? src.engine_volume ?? src.displacement ?? "",
+      state: normalizeStateCode(
+        src.state || raw.state || src.state_code || src.location_state,
+        src.location || raw.location || src.yard || src.city
+      ),
+      images,
+      image_url: src.image_url || raw.image_url || images[0] || "",
+      details: Array.isArray(src.details) ? src.details : Array.isArray(raw.details) ? raw.details : [],
+      primary_damage: src.primary_damage || raw.primary_damage || "",
+      secondary_damage: src.secondary_damage || raw.secondary_damage || "",
+      seller_type: src.seller_type || raw.seller_type || "",
+      doc_type: src.doc_type || raw.doc_type || src.cert || "",
+    };
   }
 
   function fmt(amount) {
@@ -70,7 +155,7 @@
   }
 
   function normalizeVolume(v) {
-    const n = parseFloat(v);
+    const n = parseNumber(v);
     if (!Number.isFinite(n) || n <= 0) return 0;
     return n > 20 ? Math.round(n / 100) / 10 : n;
   }
@@ -306,14 +391,21 @@
   }
 
   function parseLotUrl(rawUrl) {
+    const normalized = normalizeLotUrl(rawUrl);
     const out = { lot_number: "", title: "", year: null, state: "" };
     let url;
-    try { url = new URL(rawUrl); } catch { return out; }
+    try { url = new URL(normalized); } catch { return out; }
     const path = url.pathname;
-    out.lot_number = (path.match(/\/lot\/(\d+)/i) || path.match(/\/VehicleDetail\/(\d+)/i) || path.match(/(\d{7,10})/) || [])[1] || "";
+    out.lot_number = (
+      path.match(/\/lot\/(\d+)/i) ||
+      path.match(/\/VehicleDetail\/(\d+)/i) ||
+      path.match(/\/(\d{6,10})(?:[-_/]|$)/) ||
+      path.match(/(\d{7,10})/) ||
+      []
+    )[1] || "";
 
     const ignored = new Set(["lot", "vehicledetail", "catalog", "cars", "auto"]);
-    const slug = path.split("/").filter((p) => p && !/^\d+(~\w+)?$/.test(p) && !ignored.has(p.toLowerCase())).pop() || "";
+    const slug = path.split("/").filter((p) => p && !/^\d+(?:[-_][A-Za-z0-9]+|~\w+)?$/.test(p) && !ignored.has(p.toLowerCase())).pop() || "";
     const words = slug.replace(/\.html?$/i, "").split(/[-_]+/).filter(Boolean);
     const yi = words.findIndex((w) => /^(19|20)\d{2}$/.test(w));
     if (yi >= 0) out.year = parseInt(words[yi], 10);
@@ -529,7 +621,7 @@
     const s = (raw || "").trim();
     if (isVin(s)) return { kind: "vin", vin: s.toUpperCase() };
     if (/^\d{7,10}$/.test(s)) return { kind: "url", url: `https://www.copart.com/lot/${s}` };
-    if (/^https?:\/\//i.test(s)) return { kind: "url", url: s };
+    if (/^https?:\/\//i.test(s)) return { kind: "url", url: normalizeLotUrl(s) };
     return { kind: "invalid" };
   }
 
@@ -548,13 +640,17 @@
     try {
       let data = {};
       if (input.kind === "url") {
+        if (els.lotUrlInput && els.lotUrlInput.value.trim() !== input.url) {
+          els.lotUrlInput.value = input.url;
+        }
         data = parseLotUrl(input.url);
         applyLot(data, false, token);
         const remote = await fetchRemote(input.url, notes);
         if (token !== scanToken) return;
         if (remote) {
+          const normalized = normalizeLotPayload(remote);
           const clean = Object.fromEntries(
-            Object.entries(remote).filter(([, v]) => v !== "" && v !== null && !(Array.isArray(v) && !v.length))
+            Object.entries(normalized).filter(([, v]) => v !== "" && v !== null && v !== 0 && !(Array.isArray(v) && !v.length))
           );
           data = { ...data, ...clean };
           applyLot(data, false, token);
