@@ -252,7 +252,7 @@ def _normalize_photo_candidate(raw: Any, base_url: str) -> str:
     if not isinstance(raw, str):
         return ""
     s = raw.strip()
-    if not s:
+    if not s or s.startswith("data:image/"):
         return ""
     if s.startswith("//"):
         s = f"https:{s}"
@@ -370,7 +370,7 @@ async def _fetch_copart(client: httpx.AsyncClient, lot_id: str, domain: str) -> 
     if not images and isinstance(lot, dict):
         images = _collect_from_lot_fields(lot, base_url)
 
-    return {"lot": lot, "images": images[:12]}, ""
+    return {"lot": lot, "images": images[:14]}, ""
 
 
 def _normalize_copart(raw: dict[str, Any], lot_id: str, domain: str) -> dict[str, Any]:
@@ -427,7 +427,7 @@ def _normalize_copart(raw: dict[str, Any], lot_id: str, domain: str) -> dict[str
         "primary_damage": _pick(d, "dd"),
         "secondary_damage": _pick(d, "sdd"),
         "image_url": raw["images"][0] if raw["images"] else "",
-        "images": raw["images"][:12],
+        "images": raw["images"][:14],
         "details": [x for x in details if x["value"]],
     }
 
@@ -602,18 +602,18 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "") -> dic
             images.append(_best_image_url(norm_og))
 
     for img in soup.find_all("img"):
-        for attr in ("data-src", "data-lazy-src", "src"):
+        for attr in ("data-src", "data-lazy-src", "data-original", "src"):
             val = img.get(attr)
             if not val:
                 continue
             norm = _normalize_photo_candidate(str(val).strip(), base_url)
-            if norm and re.search(r"iaai|vis\.|images\.|vehicle|lot", norm, re.I):
+            if norm and re.search(r"iaai|vis\.|images\.|vehicle|lot|car|auto", norm, re.I):
                 hd = _best_image_url(norm)
                 if hd not in images:
                     images.append(hd)
-                if len(images) >= 12:
+                if len(images) >= 14:
                     break
-        if len(images) >= 12:
+        if len(images) >= 14:
             break
 
     title = " ".join(x for x in (str(year or ""), make, model) if x).upper().strip()
@@ -657,7 +657,7 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "") -> dic
         "secondary_damage": secondary_damage,
         "doc_type": doc_type,
         "image_url": images[0] if images else "",
-        "images": images[:12],
+        "images": images[:14],
         "details": details,
     }
 
@@ -679,23 +679,39 @@ async def _fetch_iaai(client: httpx.AsyncClient, url: str, lot_number: str = "")
         try:
             resp = await _get(client, target_url, "https://www.iaai.com/", timeout=20.0, render=False)
             last_status = resp.status_code
-            print(f"[IAAI] url={target_url} render=False status={resp.status_code} len={len(resp.text)} head={resp.text[:200]!r}")
+            print(f"[IAAI] url={target_url} render=False status={resp.status_code} len={len(resp.text)}")
         except httpx.HTTPError as e:
             print(f"[IAAI] url={target_url} render=False error={e}")
 
         if resp is not None and resp.status_code == 200:
             parsed_data = _parse_iaai_html(resp.text, target_url, lot_number)
             if parsed_data:
+                if not parsed_data.get("images"):
+                    q_extra = " ".join(
+                        x for x in (str(parsed_data.get("year") or ""), parsed_data.get("make") or "", parsed_data.get("model") or "", lot_number) if x
+                    ).strip()
+                    fallback_imgs = await _search_vin_images(parsed_data.get("vin") or lot_number, q_extra)
+                    if fallback_imgs:
+                        parsed_data["images"] = fallback_imgs[:14]
+                        parsed_data["image_url"] = fallback_imgs[0]
                 return parsed_data, ""
 
         if SCRAPER_API_KEY:
             try:
                 r_render = await _get(client, target_url, "https://www.iaai.com/", timeout=28.0, render=True)
                 last_status = r_render.status_code
-                print(f"[IAAI] url={target_url} render=True status={r_render.status_code} len={len(r_render.text)} head={r_render.text[:200]!r}")
+                print(f"[IAAI] url={target_url} render=True status={r_render.status_code} len={len(r_render.text)}")
                 if r_render.status_code == 200:
                     parsed_data = _parse_iaai_html(r_render.text, target_url, lot_number)
                     if parsed_data:
+                        if not parsed_data.get("images"):
+                            q_extra = " ".join(
+                                x for x in (str(parsed_data.get("year") or ""), parsed_data.get("make") or "", parsed_data.get("model") or "", lot_number) if x
+                            ).strip()
+                            fallback_imgs = await _search_vin_images(parsed_data.get("vin") or lot_number, q_extra)
+                            if fallback_imgs:
+                                parsed_data["images"] = fallback_imgs[:14]
+                                parsed_data["image_url"] = fallback_imgs[0]
                         return parsed_data, ""
             except httpx.HTTPError as e:
                 print(f"[IAAI] url={target_url} render=True error={e}")
@@ -712,9 +728,15 @@ async def _search_vin_images(vin: str, extra_query: str = "") -> list[str]:
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.9",
     }
-    queries = [vin]
+    queries: list[str] = []
+    if (vin or "").strip():
+        queries.append((vin or "").strip())
     if extra_query.strip():
-        queries.append(f"{vin} {extra_query.strip()}")
+        queries.append(extra_query.strip())
+        if (vin or "").strip():
+            queries.append(f"{(vin or '').strip()} {extra_query.strip()}")
+    if not queries:
+        return []
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=6.0), follow_redirects=True) as client:
             for q_str in queries:
