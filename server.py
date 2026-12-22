@@ -19,7 +19,7 @@ WEB_FILES = {"index.html", "app.js", "calc.js", "styles.css", "logo.png"}
 
 ALLOWED_ORIGINS = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()]
 SCRAPER_API_KEY = os.getenv("SCRAPER_API_KEY", "").strip()
-SCRAPER_PARAMS = os.getenv("SCRAPER_PARAMS", "premium=true&country_code=us")
+SCRAPER_PARAMS = os.getenv("SCRAPER_PARAMS", "premium=true&country_code=us").strip()
 PROXY_URL = os.getenv("PROXY_URL", "").strip() or None
 ENABLE_DEBUG = os.getenv("ENABLE_DEBUG") == "1"
 
@@ -38,6 +38,7 @@ BAD_URL_PATTERNS = re.compile(
     re.I,
 )
 VIN_RE = re.compile(r"^[A-HJ-NPR-Z0-9]{17}$", re.I)
+VIN_IN_TEXT_RE = re.compile(r"\b[A-HJ-NPR-Z0-9]{17}\b")
 
 app = FastAPI(title="AutoShine Import API")
 app.add_middleware(
@@ -71,8 +72,17 @@ def _cache_put(key: str, value: Any) -> None:
     _CACHE[key] = (time.time(), value)
 
 
+def _normalize_incoming_url(raw_url: str) -> str:
+    s = (raw_url or "").strip()
+    if not s:
+        return ""
+    s = re.sub(r"/VehilceDetail/", "/VehicleDetail/", s, flags=re.I)
+    return s
+
+
 def _extract_lot_info_from_url(url: str) -> dict[str, Any]:
-    parsed = urlparse(url.strip())
+    clean_url = _normalize_incoming_url(url)
+    parsed = urlparse(clean_url.strip())
     host = parsed.netloc.lower()
     path = parsed.path
 
@@ -87,13 +97,16 @@ def _extract_lot_info_from_url(url: str) -> dict[str, Any]:
     m = (
         re.search(r"/lot/(\d+)", path)
         or re.search(r"/VehicleDetail/(\d+)", path, re.I)
+        or re.search(r"/(\d{6,10})(?:[-_/]|$)", path)
         or re.search(r"(\d{7,10})", path)
     )
     lot_number = m.group(1) if m else ""
 
     ignored = {"lot", "vehicledetail", "catalog", "cars", "auto"}
     slugs = [
-        p for p in path.split("/") if p and not re.fullmatch(r"\d+(~\w+)?", p) and p.lower() not in ignored
+        p
+        for p in path.split("/")
+        if p and not re.fullmatch(r"\d+(?:[-_][A-Za-z0-9]+|~\w+)?", p) and p.lower() not in ignored
     ]
     words = (
         re.sub(r"\.html?$", "", slugs[-1], flags=re.I).replace("_", "-").split("-")
@@ -125,12 +138,13 @@ def _extract_lot_info_from_url(url: str) -> dict[str, Any]:
         "title": " ".join(title_words).upper(),
         "year": year,
         "state": state,
+        "clean_url": clean_url,
     }
 
 
 def _client() -> httpx.AsyncClient:
     kwargs: dict[str, Any] = {
-        "timeout": httpx.Timeout(18.0, connect=8.0),
+        "timeout": httpx.Timeout(25.0, connect=8.0),
         "follow_redirects": True,
     }
     if PROXY_URL:
@@ -138,16 +152,26 @@ def _client() -> httpx.AsyncClient:
     return httpx.AsyncClient(**kwargs)
 
 
-async def _get(client: httpx.AsyncClient, url: str, referer: str, timeout: float = 18.0) -> httpx.Response:
+async def _get(
+    client: httpx.AsyncClient,
+    url: str,
+    referer: str,
+    timeout: float = 20.0,
+    render: bool = False,
+) -> httpx.Response:
     if SCRAPER_API_KEY:
+        extra = SCRAPER_PARAMS
+        if render and "render=" not in extra:
+            extra = f"{extra}&render=true" if extra else "render=true"
         wrapped = (
             f"https://api.scraperapi.com/?api_key={SCRAPER_API_KEY}"
-            f"&url={quote(url, safe='')}&{SCRAPER_PARAMS}"
+            f"&url={quote(url, safe='')}"
+            f"{'&' + extra if extra else ''}"
         )
-        return await client.get(wrapped, timeout=max(timeout, 22.0))
+        return await client.get(wrapped, timeout=max(timeout, 28.0))
     headers = {
         "User-Agent": UA,
-        "Accept": "application/json, text/plain, */*",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/json,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.9",
         "Referer": referer,
     }
@@ -387,43 +411,167 @@ def _deep_find(node: Any, *names: str) -> Any:
     return None
 
 
-async def _fetch_iaai(client: httpx.AsyncClient, url: str) -> tuple[dict[str, Any] | None, str]:
-    try:
-        resp = await _get(client, url, "https://www.iaai.com/", timeout=18.0)
-    except httpx.HTTPError:
-        return None, "error"
-    if resp.status_code in (401, 403, 429):
-        return None, "blocked"
-    if resp.status_code != 200:
-        return None, "error"
-    soup = BeautifulSoup(resp.text, "html.parser")
-    data: Any = {}
-    node = soup.find("script", id="ProductDetailsVM")
-    if node and node.string:
-        try:
-            data = json.loads(node.string)
-        except ValueError:
-            data = {}
-    vin = str(_deep_find(data, "VIN") or "").strip()
+def _extract_json_blobs(soup: BeautifulSoup) -> list[Any]:
+    blobs: list[Any] = []
+    for sc in soup.find_all("script"):
+        raw = sc.string if sc.string else sc.get_text()
+        if not raw or len(raw) < 4:
+            continue
+        txt = raw.strip()
+        if sc.get("id") == "ProductDetailsVM" or sc.get("id") == "__NEXT_DATA__" or (sc.get("type") or "").lower() == "application/json":
+            try:
+                blobs.append(json.loads(txt))
+                continue
+            except ValueError:
+                pass
+        for m in re.finditer(r"\{[^{}]{20,}\}", txt):
+            snippet = m.group(0)
+            if any(k in snippet.lower() for k in ("vin", "year", "make", "model", "odometer", "bid", "state")):
+                try:
+                    blobs.append(json.loads(snippet))
+                except ValueError:
+                    continue
+    return blobs
+
+
+def _parse_iaai_html(html_text: str, base_url: str) -> dict[str, Any] | None:
+    if not html_text or len(html_text) < 300:
+        return None
+    soup = BeautifulSoup(html_text, "html.parser")
+    blobs = _extract_json_blobs(soup)
+
+    vin = ""
+    year = None
+    make = ""
+    model = ""
+    odometer = ""
+    bid = 0
+    state = ""
+
+    for blob in blobs:
+        if not vin:
+            v_cand = _deep_find(blob, "VIN", "vin", "vinCode", "vin_code")
+            if isinstance(v_cand, str) and VIN_IN_TEXT_RE.search(v_cand.upper()):
+                vin = VIN_IN_TEXT_RE.search(v_cand.upper()).group(0)
+        if year is None:
+            y_cand = _deep_find(blob, "Year", "year", "modelYear", "model_year")
+            if y_cand is not None and re.fullmatch(r"(19|20)\d{2}", str(y_cand).strip()):
+                year = int(str(y_cand).strip())
+        if not make:
+            m_cand = _deep_find(blob, "Make", "make")
+            if isinstance(m_cand, str) and m_cand.strip():
+                make = m_cand.strip()
+        if not model:
+            md_cand = _deep_find(blob, "Model", "model")
+            if isinstance(md_cand, str) and md_cand.strip():
+                model = md_cand.strip()
+        if not odometer:
+            od_cand = _deep_find(blob, "Odometer", "OdometerReading", "odometer")
+            if isinstance(od_cand, (str, int, float)) and str(od_cand).strip():
+                odometer = str(od_cand).strip()
+        if not bid:
+            b_cand = _deep_find(blob, "CurrentBid", "HighBid", "BidAmount", "bid", "price")
+            if isinstance(b_cand, (int, float)) and b_cand > 0:
+                bid = int(b_cand)
+            elif isinstance(b_cand, str):
+                nums = re.findall(r"\d+(?:\.\d+)?", b_cand.replace(",", ""))
+                if nums and float(nums[0]) > 0:
+                    bid = int(float(nums[0]))
+        if not state:
+            st_cand = _deep_find(blob, "State", "state", "StateCode", "LocationState", "YardState")
+            if isinstance(st_cand, str) and st_cand.strip().upper() in KNOWN_STATES:
+                state = st_cand.strip().upper()
+
+    page_text = soup.get_text(" ", strip=True)
     if not vin:
-        return None, "blocked"
-    year = _deep_find(data, "Year")
+        vm = VIN_IN_TEXT_RE.search(page_text.upper())
+        if vm:
+            vin = vm.group(0)
+
+    og_title = ""
+    og_t = soup.find("meta", property="og:title") or soup.find("meta", attrs={"name": "title"})
+    if og_t and og_t.get("content"):
+        og_title = str(og_t["content"]).strip()
+
+    if year is None and og_title:
+        ym = re.search(r"\b(19|20)\d{2}\b", og_title)
+        if ym:
+            year = int(ym.group(0))
+
+    images: list[str] = []
     og_img = soup.find("meta", property="og:image")
-    raw_og = str(og_img["content"]).strip() if og_img and og_img.get("content") else ""
-    norm_og = _normalize_photo_candidate(raw_og, "https://www.iaai.com")
-    images = [_best_image_url(norm_og)] if norm_og else []
-    make, model = str(_deep_find(data, "Make") or ""), str(_deep_find(data, "Model") or "")
+    if og_img and og_img.get("content"):
+        norm_og = _normalize_photo_candidate(str(og_img["content"]).strip(), base_url)
+        if norm_og:
+            images.append(_best_image_url(norm_og))
+
+    for img in soup.find_all("img"):
+        for attr in ("data-src", "data-lazy-src", "src"):
+            val = img.get(attr)
+            if not val:
+                continue
+            norm = _normalize_photo_candidate(str(val).strip(), base_url)
+            if norm and re.search(r"iaai|vis\.|images\.|vehicle|lot", norm, re.I):
+                hd = _best_image_url(norm)
+                if hd not in images:
+                    images.append(hd)
+                if len(images) >= 12:
+                    break
+        if len(images) >= 12:
+            break
+
+    title = " ".join(x for x in (str(year or ""), make, model) if x).upper().strip()
+    if not title and og_title:
+        title = re.sub(r"\s*\|\s*IAAI.*$", "", og_title, flags=re.I).strip().upper()
+
+    if not any([vin, title, images, bid, odometer]):
+        return None
+
+    details = []
+    if odometer:
+        details.append({"label": "Пробіг", "value": odometer})
+
     return {
         "auction": "IAAI",
-        "title": " ".join(x for x in (str(year or ""), make, model) if x).upper(),
-        "year": int(year) if str(year).isdigit() else None,
+        "title": title,
+        "year": year,
         "make": make,
         "model": model,
         "vin": vin,
+        "state": state,
+        "region": "CA" if state in CA_PROVINCES else "US",
+        "bid": bid,
         "image_url": images[0] if images else "",
-        "images": images,
-        "details": [{"label": "Пробіг", "value": str(_deep_find(data, "Odometer", "OdometerReading") or "")}],
-    }, ""
+        "images": images[:12],
+        "details": details,
+    }
+
+
+async def _fetch_iaai(client: httpx.AsyncClient, url: str) -> tuple[dict[str, Any] | None, str]:
+    clean_url = _normalize_incoming_url(url)
+    try:
+        resp = await _get(client, clean_url, "https://www.iaai.com/", timeout=20.0, render=False)
+    except httpx.HTTPError:
+        resp = None
+
+    parsed_data = None
+    if resp is not None and resp.status_code == 200:
+        parsed_data = _parse_iaai_html(resp.text, clean_url)
+
+    if not parsed_data and SCRAPER_API_KEY:
+        try:
+            r_render = await _get(client, clean_url, "https://www.iaai.com/", timeout=28.0, render=True)
+            if r_render.status_code == 200:
+                parsed_data = _parse_iaai_html(r_render.text, clean_url)
+        except httpx.HTTPError:
+            pass
+
+    if parsed_data:
+        return parsed_data, ""
+
+    if resp is not None and resp.status_code in (401, 403, 429):
+        return None, "blocked"
+    return None, "blocked"
 
 
 async def _search_vin_images(vin: str, extra_query: str = "") -> list[str]:
@@ -539,7 +687,7 @@ async def proxy_image(url: str) -> Response:
 
 @app.post("/api/scan-lot")
 async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
-    url = (payload.url or "").strip()
+    url = _normalize_incoming_url(payload.url or "")
     if not url.startswith(("http://", "https://")):
         raise HTTPException(status_code=400, detail="Вставте коректне посилання на лот (http/https)")
 
@@ -561,7 +709,7 @@ async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
         "parsed_ok": False,
     }
 
-    cache_key = f"{base['auction']}:{base['lot_number']}:{base['domain']}"
+    cache_key = f"{base['auction']}:{base['lot_number']}:{base['domain']}:{url}"
     reason = "unsupported"
     if base["lot_number"] and base["auction"] in ("Copart", "IAAI"):
         cached = _cache_get(cache_key)
@@ -578,7 +726,7 @@ async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
                 _cache_put(cache_key, fetched)
         if fetched:
             result.update({k: v for k, v in fetched.items() if v not in ("", None, [], 0)})
-            result["parsed_ok"] = bool(fetched.get("vin") or fetched.get("bid") or fetched.get("images"))
+            result["parsed_ok"] = bool(fetched.get("vin") or fetched.get("bid") or fetched.get("images") or fetched.get("title"))
 
     if result["parsed_ok"]:
         result["message"] = (
