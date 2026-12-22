@@ -56,6 +56,10 @@ BAD_URL_PATTERNS = re.compile(
 VIN_RE = re.compile(r"^[A-HJ-NPR-Z0-9]{17}$", re.I)
 VIN_IN_TEXT_RE = re.compile(r"\b[A-HJ-NPR-Z0-9]{17}\b")
 MASKED_VIN_RE = re.compile(r"\b[A-HJ-NPR-Z0-9]{4,14}\*{2,10}[A-HJ-NPR-Z0-9*]*\b")
+DOC_PATTERNS = re.compile(
+    r"\b(clean\s+title|salvage\s+title|salvage|non-?repairable|certificate\s+of\s+destruction|destruction|bill\s+of\s+sale|parts\s+only|junk|rebuilt|flood|lien)\b",
+    re.I,
+)
 
 app = FastAPI(title="AutoShine Import API")
 app.add_middleware(
@@ -114,6 +118,27 @@ def _extract_state_from_text(text: str) -> str:
         if re.search(rf"\b{re.escape(name)}\b", low):
             return code
     return ""
+
+
+def _extract_doc_from_text(text: str) -> str:
+    if not text:
+        return ""
+    m = DOC_PATTERNS.search(text)
+    return m.group(0).strip() if m else ""
+
+
+def _parse_price(val: Any) -> int:
+    if isinstance(val, (int, float)):
+        return int(val) if val > 0 else 0
+    if isinstance(val, str):
+        nums = re.findall(r"\d[\d,]*(?:\.\d+)?", val)
+        if nums:
+            try:
+                n = float(nums[0].replace(",", ""))
+                return int(n) if n > 0 else 0
+            except ValueError:
+                return 0
+    return 0
 
 
 def _extract_lot_info_from_url(url: str) -> dict[str, Any]:
@@ -387,16 +412,12 @@ def _normalize_copart(raw: dict[str, Any], lot_id: str, domain: str) -> dict[str
     seller_type = _pick(d, "sellerType", "slt") or ("Дилер" if re.search(r"dealer", seller, re.I) else "")
     sale_status = _pick(d, "ess", "lotStatus", "ts")
     doc_type = _pick(d, "tgd", "td")
-    bid = 0
-    try:
-        bid = int(float(_pick(d, "hb", "bnp") or 0))
-    except ValueError:
-        pass
+    bid = _parse_price(_pick(d, "hb", "bnp"))
 
     details = [
+        {"label": "Документи / Title", "value": doc_type},
         {"label": "Статус продажу", "value": sale_status},
         {"label": "Сублот", "value": _yes_no(d.get("sublot", d.get("sbl")))},
-        {"label": "Тип документа", "value": doc_type},
         {"label": "Продавець", "value": seller_type or seller},
         {"label": "Пробіг", "value": " ".join(x for x in (_pick(d, "orr"), _pick(d, "ord")) if x)},
         {"label": "Основне пошкодження", "value": _pick(d, "dd")},
@@ -462,7 +483,7 @@ def _extract_json_blobs(soup: BeautifulSoup) -> list[Any]:
                 pass
         for m in re.finditer(r"\{[^{}]{20,}\}", txt):
             snippet = m.group(0)
-            if any(k in snippet.lower() for k in ("vin", "year", "make", "model", "odometer", "bid", "state", "stock")):
+            if any(k in snippet.lower() for k in ("vin", "year", "make", "model", "odometer", "bid", "state", "stock", "title")):
                 try:
                     blobs.append(json.loads(snippet))
                 except ValueError:
@@ -520,13 +541,10 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "") -> dic
             if isinstance(od_cand, (str, int, float)) and str(od_cand).strip():
                 odometer = str(od_cand).strip()
         if not bid:
-            b_cand = _deep_find(blob, "CurrentBid", "HighBid", "BidAmount", "bid", "price")
-            if isinstance(b_cand, (int, float)) and b_cand > 0:
-                bid = int(b_cand)
-            elif isinstance(b_cand, str):
-                nums = re.findall(r"\d+(?:\.\d+)?", b_cand.replace(",", ""))
-                if nums and float(nums[0]) > 0:
-                    bid = int(float(nums[0]))
+            b_cand = _deep_find(blob, "CurrentBid", "HighBid", "BidAmount", "BuyNowPrice", "ACV", "bid", "price")
+            p = _parse_price(b_cand)
+            if p > 0:
+                bid = p
         if not location_text:
             loc_cand = _deep_find(blob, "Location", "location", "BranchName", "SaleLocation", "YardName")
             if isinstance(loc_cand, str) and loc_cand.strip():
@@ -554,7 +572,7 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "") -> dic
             if isinstance(sd_cand, str) and sd_cand.strip():
                 secondary_damage = sd_cand.strip()
         if not doc_type:
-            dt_cand = _deep_find(blob, "Title", "TitleDoc", "LossType", "doc_type")
+            dt_cand = _deep_find(blob, "Title", "TitleDoc", "TitleType", "LossType", "doc_type")
             if isinstance(dt_cand, str) and dt_cand.strip():
                 doc_type = dt_cand.strip()
 
@@ -568,6 +586,9 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "") -> dic
         if mm:
             masked_vin = mm.group(0)
 
+    if not doc_type:
+        doc_type = _extract_doc_from_text(page_text)
+
     if not state and location_text:
         state = _extract_state_from_text(location_text)
     if not state:
@@ -580,6 +601,11 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "") -> dic
         fm = re.search(r"\b(diesel|gasoline|hybrid|electric)\b", page_text, re.I)
         if fm:
             fuel_raw = fm.group(1)
+
+    if not bid:
+        pm = re.search(r"(?:Current\s*Bid|High\s*Bid|Buy\s*Now|ACV)[:\s]*\$?\s*([\d,]+(?:\.\d+)?)", page_text, re.I)
+        if pm:
+            bid = _parse_price(pm.group(1))
 
     og_title = ""
     og_t = soup.find("meta", property="og:title") or soup.find("meta", attrs={"name": "title"})
@@ -622,12 +648,14 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "") -> dic
         if not re.search(r"live\s+auctions|auction\s+calendar|sign\s+in|log\s+in", cleaned_og, re.I):
             title = cleaned_og.upper()
 
-    if not any([vin, masked_vin, title, images, bid, odometer, state, volume]):
+    if not any([vin, masked_vin, title, images, bid, odometer, state, volume, doc_type]):
         return None
 
     details = []
     if lot_number:
         details.append({"label": "Лот / Stock", "value": lot_number})
+    if doc_type:
+        details.append({"label": "Документи / Title", "value": doc_type})
     if masked_vin and not vin:
         details.append({"label": "VIN (частковий на аукціоні)", "value": masked_vin})
     if location_text:
@@ -638,8 +666,6 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "") -> dic
         details.append({"label": "Основне пошкодження", "value": primary_damage})
     if secondary_damage:
         details.append({"label": "Додаткове пошкодження", "value": secondary_damage})
-    if doc_type:
-        details.append({"label": "Документи", "value": doc_type})
 
     return {
         "auction": "IAAI",
@@ -856,6 +882,7 @@ async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
         "engine": "",
         "volume": 0,
         "bid": 0,
+        "doc_type": "",
         "image_url": "",
         "images": [],
         "details": [],
@@ -879,7 +906,13 @@ async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
                 _cache_put(cache_key, fetched)
         if fetched:
             result.update({k: v for k, v in fetched.items() if v not in ("", None, [], 0)})
-            result["parsed_ok"] = bool(fetched.get("vin") or fetched.get("bid") or fetched.get("images") or fetched.get("title"))
+            result["parsed_ok"] = bool(
+                fetched.get("vin")
+                or fetched.get("bid")
+                or fetched.get("images")
+                or fetched.get("title")
+                or fetched.get("doc_type")
+            )
 
     if result["parsed_ok"]:
         result["message"] = (
