@@ -3,11 +3,6 @@ services:
     name: autoshine-calc-api
     runtime: python
     plan: free
-    buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn server:app --host 0.0.0.0 --port $PORT
+    buildCommand: pip install --upgrade pip && pip install --no-cache-dir -r requirements.txt
+    startCommand: uvicorn server:app --host 0.0.0.0 --port $PORT --no-access-log
     healthCheckPath: /health
-    envVars:
-      - key: ALLOWED_ORIGINS
-        value: https://autoshineservice.github.io
-      - key: SCRAPER_API_KEY
-        sync: false
