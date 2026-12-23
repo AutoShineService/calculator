@@ -263,13 +263,17 @@ def _parse_volume(text: str) -> float:
 
 
 def _fuel_to_engine(ft: str) -> str:
-    u = ft.upper()
+    u = ft.upper().strip()
+    if not u:
+        return ""
     if "DIESEL" in u:
         return "diesel"
-    if "HYBRID" in u:
-        return "gasoline"
     if "ELECTRIC" in u or re.search(r"\bEV\b", u):
         return "electric"
+    if "HYBRID" in u or "PHEV" in u:
+        return "hybrid"
+    if "GAS" in u or "PETROL" in u or "FLEX" in u:
+        return "gasoline"
     return "gasoline"
 
 
@@ -437,6 +441,7 @@ def _normalize_copart(raw: dict[str, Any], lot_id: str, domain: str) -> dict[str
         "model": _pick(d, "lm"),
         "vin": _pick(d, "fv", "vin"),
         "engine": _fuel_to_engine(fuel_text) if fuel_text else "",
+        "fuel_raw": fuel_text,
         "volume": _parse_volume(engine_text),
         "state": state,
         "region": "CA" if domain.endswith(".ca") or state in CA_PROVINCES else "US",
@@ -483,12 +488,31 @@ def _extract_json_blobs(soup: BeautifulSoup) -> list[Any]:
                 pass
         for m in re.finditer(r"\{[^{}]{20,}\}", txt):
             snippet = m.group(0)
-            if any(k in snippet.lower() for k in ("vin", "year", "make", "model", "odometer", "bid", "state", "stock", "title")):
+            if any(k in snippet.lower() for k in ("vin", "year", "make", "model", "odometer", "bid", "state", "stock", "title", "fuel")):
                 try:
                     blobs.append(json.loads(snippet))
                 except ValueError:
                     continue
     return blobs
+
+
+def _extract_labeled_value(soup: BeautifulSoup, labels: tuple[str, ...]) -> str:
+    pattern = re.compile(r"^\s*(?:" + "|".join(re.escape(x) for x in labels) + r")\s*:?\s*$", re.I)
+    for el in soup.find_all(["dt", "th", "span", "label", "div", "td"]):
+        txt = el.get_text(" ", strip=True)
+        if not txt or len(txt) > 45 or not pattern.match(txt):
+            continue
+        nxt = el.find_next_sibling()
+        if nxt:
+            val = nxt.get_text(" ", strip=True)
+            if val and val != txt and len(val) < 120:
+                return val
+        if el.parent:
+            sibs = [x.get_text(" ", strip=True) for x in el.parent.find_all(["dd", "td", "span", "div"], recursive=False)]
+            for s in sibs:
+                if s and s != txt and not pattern.match(s) and len(s) < 120:
+                    return s
+    return ""
 
 
 def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "") -> dict[str, Any] | None:
@@ -511,6 +535,7 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "") -> dic
     primary_damage = ""
     secondary_damage = ""
     doc_type = ""
+    seller = ""
 
     for blob in blobs:
         if not vin:
@@ -556,7 +581,7 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "") -> dic
                 if extracted:
                     state = extracted
         if not fuel_raw:
-            f_cand = _deep_find(blob, "Fuel", "FuelType", "fuel", "fuel_type")
+            f_cand = _deep_find(blob, "FuelType", "Fuel", "fuel_type", "fuel")
             if isinstance(f_cand, str) and f_cand.strip():
                 fuel_raw = f_cand.strip()
         if volume <= 0:
@@ -575,6 +600,23 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "") -> dic
             dt_cand = _deep_find(blob, "Title", "TitleDoc", "TitleType", "LossType", "doc_type")
             if isinstance(dt_cand, str) and dt_cand.strip():
                 doc_type = dt_cand.strip()
+        if not seller:
+            s_cand = _deep_find(blob, "Seller", "SellerName", "Consignor", "seller")
+            if isinstance(s_cand, str) and s_cand.strip():
+                seller = s_cand.strip()
+
+    if not fuel_raw:
+        fuel_raw = _extract_labeled_value(soup, ("Fuel Type", "Fuel", "Вид палива", "Топливо"))
+    if not odometer:
+        odometer = _extract_labeled_value(soup, ("Odometer", "Пробіг", "Пробег"))
+    if not doc_type:
+        doc_type = _extract_labeled_value(soup, ("Title/Sale Doc", "Title", "Sale Doc", "Документи"))
+    if not seller:
+        seller = _extract_labeled_value(soup, ("Seller", "Продавець", "Продавец"))
+    if not primary_damage:
+        primary_damage = _extract_labeled_value(soup, ("Primary Damage", "Основне пошкодження"))
+    if not location_text:
+        location_text = _extract_labeled_value(soup, ("Selling Branch", "Location", "Майданчик"))
 
     page_text = soup.get_text(" ", strip=True)
     if not vin:
@@ -598,9 +640,9 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "") -> dic
         volume = _parse_volume(page_text)
 
     if not fuel_raw:
-        fm = re.search(r"\b(diesel|gasoline|hybrid|electric)\b", page_text, re.I)
+        fm = re.search(r"(?:Fuel\s*(?:Type)?|Engine)[:\s]+(Gasoline|Diesel|Hybrid|Plug-in\s*Hybrid|Electric|Flex\s*Fuel)\b", page_text, re.I)
         if fm:
-            fuel_raw = fm.group(1)
+            fuel_raw = fm.group(1).strip()
 
     if not bid:
         pm = re.search(r"(?:Current\s*Bid|High\s*Bid|Buy\s*Now|ACV)[:\s]*\$?\s*([\d,]+(?:\.\d+)?)", page_text, re.I)
@@ -628,12 +670,20 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "") -> dic
             images.append(_best_image_url(norm_og))
 
     for img in soup.find_all("img"):
+        candidates_raw: list[str] = []
+        srcset = img.get("srcset") or img.get("data-srcset")
+        if isinstance(srcset, str) and srcset.strip():
+            for part in srcset.split(","):
+                u = part.strip().split(" ")[0].strip()
+                if u:
+                    candidates_raw.append(u)
         for attr in ("data-src", "data-lazy-src", "data-original", "src"):
             val = img.get(attr)
-            if not val:
-                continue
-            norm = _normalize_photo_candidate(str(val).strip(), base_url)
-            if norm and re.search(r"iaai|vis\.|images\.|vehicle|lot|car|auto", norm, re.I):
+            if val:
+                candidates_raw.append(str(val).strip())
+        for raw_u in candidates_raw:
+            norm = _normalize_photo_candidate(raw_u, base_url)
+            if norm and re.search(r"iaai|vis\.|images\.|vehicle|lot|car|auto|cdn|static", norm, re.I):
                 hd = _best_image_url(norm)
                 if hd not in images:
                     images.append(hd)
@@ -641,6 +691,23 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "") -> dic
                     break
         if len(images) >= 14:
             break
+
+    if len(images) < 6:
+        for raw_match in re.findall(
+            r"""https?://[^\s"'<>\\]+?\.(?:jpg|jpeg|png|webp)(?:\?[^\s"'<>\\]*)?""",
+            html_text,
+            re.I,
+        ):
+            unescaped = unquote(raw_match.replace("\\/", "/"))
+            norm = _normalize_photo_candidate(unescaped, base_url)
+            if not norm:
+                continue
+            if re.search(r"iaai|vis\.|images\.|vehicle|lot|copart|cdn", norm, re.I):
+                hd = _best_image_url(norm)
+                if hd not in images:
+                    images.append(hd)
+                if len(images) >= 14:
+                    break
 
     title = " ".join(x for x in (str(year or ""), make, model) if x).upper().strip()
     if not title and og_title:
@@ -656,6 +723,10 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "") -> dic
         details.append({"label": "Лот / Stock", "value": lot_number})
     if doc_type:
         details.append({"label": "Документи / Title", "value": doc_type})
+    if seller:
+        details.append({"label": "Продавець", "value": seller})
+    if fuel_raw:
+        details.append({"label": "Паливо (аукціон)", "value": fuel_raw})
     if masked_vin and not vin:
         details.append({"label": "VIN (частковий на аукціоні)", "value": masked_vin})
     if location_text:
@@ -675,10 +746,12 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "") -> dic
         "model": model,
         "vin": vin,
         "engine": _fuel_to_engine(fuel_raw) if fuel_raw else "",
+        "fuel_raw": fuel_raw,
         "volume": volume,
         "state": state,
         "region": "CA" if state in CA_PROVINCES else "US",
         "bid": bid,
+        "seller": seller,
         "primary_damage": primary_damage,
         "secondary_damage": secondary_damage,
         "doc_type": doc_type,
@@ -880,8 +953,10 @@ async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
         "region": "CA" if base["state"] in CA_PROVINCES else "US",
         "vin": "",
         "engine": "",
+        "fuel_raw": "",
         "volume": 0,
         "bid": 0,
+        "seller": "",
         "doc_type": "",
         "image_url": "",
         "images": [],
