@@ -23,6 +23,10 @@ SCRAPER_PARAMS = os.getenv("SCRAPER_PARAMS", "country_code=us").strip()
 PROXY_URL = os.getenv("PROXY_URL", "").strip() or None
 ENABLE_DEBUG = os.getenv("ENABLE_DEBUG") == "1"
 
+IAAI_USER = os.getenv("IAAI_USER", "").strip()
+IAAI_PASS = os.getenv("IAAI_PASS", "").strip()
+IAAI_COOKIE = os.getenv("IAAI_COOKIE", "").strip()
+
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -83,6 +87,9 @@ class ScanRequest(BaseModel):
 _CACHE: dict[str, tuple[float, Any]] = {}
 CACHE_TTL = 900
 CACHE_MAX = 256
+
+_IAAI_SESSION_COOKIE: str = IAAI_COOKIE
+_IAAI_LOGIN_ATTEMPTED_AT: float = 0.0
 
 
 def _cache_get(key: str) -> Any:
@@ -220,13 +227,65 @@ def _client() -> httpx.AsyncClient:
     return httpx.AsyncClient(**kwargs)
 
 
+async def _ensure_iaai_cookie(client: httpx.AsyncClient) -> str:
+    global _IAAI_SESSION_COOKIE, _IAAI_LOGIN_ATTEMPTED_AT
+    if _IAAI_SESSION_COOKIE:
+        return _IAAI_SESSION_COOKIE
+    if not IAAI_USER or not IAAI_PASS:
+        return ""
+    if time.time() - _IAAI_LOGIN_ATTEMPTED_AT < 300:
+        return ""
+    _IAAI_LOGIN_ATTEMPTED_AT = time.time()
+
+    try:
+        login_page = await client.get(
+            "https://www.iaai.com/Account/Login",
+            headers={"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9"},
+            timeout=20.0,
+        )
+        soup = BeautifulSoup(login_page.text, "html.parser")
+        token_el = soup.find("input", attrs={"name": "__RequestVerificationToken"})
+        token = token_el.get("value", "") if token_el else ""
+        form_data = {
+            "UserName": IAAI_USER,
+            "Password": IAAI_PASS,
+            "RememberMe": "true",
+        }
+        if token:
+            form_data["__RequestVerificationToken"] = token
+
+        resp = await client.post(
+            "https://www.iaai.com/Account/Login",
+            data=form_data,
+            headers={
+                "User-Agent": UA,
+                "Referer": "https://www.iaai.com/Account/Login",
+                "Accept-Language": "en-US,en;q=0.9",
+            },
+            timeout=20.0,
+        )
+        cookies = [f"{k}={v}" for k, v in client.cookies.items()]
+        if cookies and resp.status_code in (200, 302):
+            _IAAI_SESSION_COOKIE = "; ".join(cookies)
+            print("[IAAI] Session cookie obtained via env credentials")
+            return _IAAI_SESSION_COOKIE
+    except Exception as e:
+        print(f"[IAAI] Login attempt failed: {e}")
+    return ""
+
+
 async def _get(
     client: httpx.AsyncClient,
     url: str,
     referer: str,
     timeout: float = 20.0,
     render: bool = False,
+    use_iaai_auth: bool = False,
 ) -> httpx.Response:
+    cookie_header = ""
+    if use_iaai_auth:
+        cookie_header = await _ensure_iaai_cookie(client)
+
     if SCRAPER_API_KEY:
         extra = SCRAPER_PARAMS
         if render and "render=" not in extra:
@@ -236,13 +295,17 @@ async def _get(
             f"&url={quote(url, safe='')}"
             f"{'&' + extra if extra else ''}"
         )
-        return await client.get(wrapped, timeout=max(timeout, 28.0))
+        headers = {"Cookie": cookie_header} if cookie_header else {}
+        return await client.get(wrapped, headers=headers, timeout=max(timeout, 28.0))
+
     headers = {
         "User-Agent": UA,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/json,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.9",
         "Referer": referer,
     }
+    if cookie_header:
+        headers["Cookie"] = cookie_header
     return await client.get(url, headers=headers, timeout=timeout)
 
 
@@ -526,6 +589,7 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
     model = ""
     odometer = ""
     bid = 0
+    acv = 0
     state = ""
     location_text = ""
     fuel_raw = ""
@@ -564,10 +628,15 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
             if isinstance(od_cand, (str, int, float)) and str(od_cand).strip():
                 odometer = str(od_cand).strip()
         if not bid:
-            b_cand = _deep_find(blob, "SoldPrice", "FinalBid", "CurrentBid", "HighBid", "BidAmount", "BuyNowPrice", "ACV", "bid", "price")
+            b_cand = _deep_find(blob, "SoldPrice", "FinalBid", "CurrentBid", "HighBid", "BidAmount", "BuyNowPrice", "bid", "price")
             p = _parse_price(b_cand)
             if p > 0:
                 bid = p
+        if not acv:
+            acv_cand = _deep_find(blob, "ActualCashValue", "ACV", "acv")
+            p_acv = _parse_price(acv_cand)
+            if p_acv > 0:
+                acv = p_acv
         if not location_text:
             loc_cand = _deep_find(blob, "Location", "location", "BranchName", "SaleLocation", "YardName")
             if isinstance(loc_cand, str) and loc_cand.strip():
@@ -620,8 +689,12 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
     if not volume and page_text:
         volume = _parse_volume(page_text)
 
+    if not acv:
+        am = re.search(r"Actual\s*Cash\s*Value[:\s]*\$?\s*([\d,]+(?:\.\d+)?)", page_text, re.I)
+        if am:
+            acv = _parse_price(am.group(1))
     if not bid:
-        pm = re.search(r"(?:Sold\s*(?:For|Price)|Final\s*Bid|Current\s*Bid|High\s*Bid|Buy\s*Now|ACV)[:\s]*\$?\s*([\d,]+(?:\.\d+)?)", page_text, re.I)
+        pm = re.search(r"(?:Sold\s*(?:For|Price)|Final\s*Bid|Current\s*Bid|High\s*Bid|Buy\s*Now)[:\s]*\$?\s*([\d,]+(?:\.\d+)?)", page_text, re.I)
         if pm:
             bid = _parse_price(pm.group(1))
 
@@ -663,6 +736,8 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
         details.append({"label": "Документи / Title", "value": doc_type})
     if seller:
         details.append({"label": "Продавець", "value": seller})
+    if acv:
+        details.append({"label": "Actual Cash Value", "value": f"${acv:,}"})
     if fuel_raw:
         details.append({"label": "Паливо (аукціон)", "value": fuel_raw})
     if masked_vin and not vin:
@@ -688,7 +763,8 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
         "volume": volume,
         "state": state,
         "region": "CA" if state in CA_PROVINCES else "US",
-        "bid": bid,
+        "bid": bid or acv,
+        "acv": acv,
         "sale_status": sale_status,
         "seller": seller,
         "primary_damage": primary_damage,
@@ -765,7 +841,7 @@ async def _fetch_iaai(client: httpx.AsyncClient, url: str, lot_number: str = "")
     for target_url, is_arch in candidate_urls:
         resp = None
         try:
-            resp = await _get(client, target_url, "https://www.iaai.com/", timeout=20.0, render=False)
+            resp = await _get(client, target_url, "https://www.iaai.com/", timeout=20.0, render=False, use_iaai_auth=True)
             last_status = resp.status_code
             print(f"[IAAI] url={target_url} render=False status={resp.status_code} len={len(resp.text)}")
         except httpx.HTTPError as e:
@@ -778,7 +854,7 @@ async def _fetch_iaai(client: httpx.AsyncClient, url: str, lot_number: str = "")
 
         if SCRAPER_API_KEY:
             try:
-                r_render = await _get(client, target_url, "https://www.iaai.com/", timeout=28.0, render=True)
+                r_render = await _get(client, target_url, "https://www.iaai.com/", timeout=28.0, render=True, use_iaai_auth=True)
                 last_status = r_render.status_code
                 print(f"[IAAI] url={target_url} render=True status={r_render.status_code} len={len(r_render.text)}")
                 if r_render.status_code == 200:
@@ -917,6 +993,7 @@ async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
         "fuel_raw": "",
         "volume": 0,
         "bid": 0,
+        "acv": 0,
         "seller": "",
         "doc_type": "",
         "image_url": "",
@@ -959,7 +1036,7 @@ async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
         )
     else:
         result["message"] = {
-            "blocked": "Аукціон заблокував запит з IP сервера. Підключіть проксі (SCRAPER_API_KEY або PROXY_URL) — інакше дані лоту не отримати; тимчасово введіть VIN і ставку вручну.",
+            "blocked": "Аукціон заблокував запит з IP сервера. Додайте IAAI_COOKIE або проксі (SCRAPER_API_KEY / PROXY_URL).",
             "not_found": "Лот не знайдено або вже знято з торгів — перевірте посилання.",
             "unsupported": "Для цього посилання автопарсинг недоступний — підставлено дані з посилання.",
         }.get(reason, "Не вдалося отримати дані лоту — підставлено дані з посилання.")
