@@ -23,8 +23,6 @@ SCRAPER_PARAMS = os.getenv("SCRAPER_PARAMS", "country_code=us").strip()
 PROXY_URL = os.getenv("PROXY_URL", "").strip() or None
 ENABLE_DEBUG = os.getenv("ENABLE_DEBUG") == "1"
 
-IAAI_USER = os.getenv("IAAI_USER", "").strip()
-IAAI_PASS = os.getenv("IAAI_PASS", "").strip()
 IAAI_COOKIE = os.getenv("IAAI_COOKIE", "").strip()
 
 UA = (
@@ -87,9 +85,6 @@ class ScanRequest(BaseModel):
 _CACHE: dict[str, tuple[float, Any]] = {}
 CACHE_TTL = 900
 CACHE_MAX = 256
-
-_IAAI_SESSION_COOKIE: str = IAAI_COOKIE
-_IAAI_LOGIN_ATTEMPTED_AT: float = 0.0
 
 
 def _cache_get(key: str) -> Any:
@@ -219,7 +214,7 @@ def _extract_lot_info_from_url(url: str) -> dict[str, Any]:
 
 def _client() -> httpx.AsyncClient:
     kwargs: dict[str, Any] = {
-        "timeout": httpx.Timeout(25.0, connect=8.0),
+        "timeout": httpx.Timeout(10.0, connect=4.0),
         "follow_redirects": True,
     }
     if PROXY_URL:
@@ -227,64 +222,15 @@ def _client() -> httpx.AsyncClient:
     return httpx.AsyncClient(**kwargs)
 
 
-async def _ensure_iaai_cookie(client: httpx.AsyncClient) -> str:
-    global _IAAI_SESSION_COOKIE, _IAAI_LOGIN_ATTEMPTED_AT
-    if _IAAI_SESSION_COOKIE:
-        return _IAAI_SESSION_COOKIE
-    if not IAAI_USER or not IAAI_PASS:
-        return ""
-    if time.time() - _IAAI_LOGIN_ATTEMPTED_AT < 300:
-        return ""
-    _IAAI_LOGIN_ATTEMPTED_AT = time.time()
-
-    try:
-        login_page = await client.get(
-            "https://www.iaai.com/Account/Login",
-            headers={"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9"},
-            timeout=20.0,
-        )
-        soup = BeautifulSoup(login_page.text, "html.parser")
-        token_el = soup.find("input", attrs={"name": "__RequestVerificationToken"})
-        token = token_el.get("value", "") if token_el else ""
-        form_data = {
-            "UserName": IAAI_USER,
-            "Password": IAAI_PASS,
-            "RememberMe": "true",
-        }
-        if token:
-            form_data["__RequestVerificationToken"] = token
-
-        resp = await client.post(
-            "https://www.iaai.com/Account/Login",
-            data=form_data,
-            headers={
-                "User-Agent": UA,
-                "Referer": "https://www.iaai.com/Account/Login",
-                "Accept-Language": "en-US,en;q=0.9",
-            },
-            timeout=20.0,
-        )
-        cookies = [f"{k}={v}" for k, v in client.cookies.items()]
-        if cookies and resp.status_code in (200, 302):
-            _IAAI_SESSION_COOKIE = "; ".join(cookies)
-            print("[IAAI] Session cookie obtained via env credentials")
-            return _IAAI_SESSION_COOKIE
-    except Exception as e:
-        print(f"[IAAI] Login attempt failed: {e}")
-    return ""
-
-
 async def _get(
     client: httpx.AsyncClient,
     url: str,
     referer: str,
-    timeout: float = 20.0,
+    timeout: float = 7.0,
     render: bool = False,
     use_iaai_auth: bool = False,
 ) -> httpx.Response:
-    cookie_header = ""
-    if use_iaai_auth:
-        cookie_header = await _ensure_iaai_cookie(client)
+    cookie_header = IAAI_COOKIE if use_iaai_auth else ""
 
     if SCRAPER_API_KEY:
         extra = SCRAPER_PARAMS
@@ -296,7 +242,7 @@ async def _get(
             f"{'&' + extra if extra else ''}"
         )
         headers = {"Cookie": cookie_header} if cookie_header else {}
-        return await client.get(wrapped, headers=headers, timeout=max(timeout, 28.0))
+        return await client.get(wrapped, headers=headers, timeout=max(timeout, 12.0))
 
     headers = {
         "User-Agent": UA,
@@ -438,7 +384,7 @@ async def _fetch_copart(client: httpx.AsyncClient, lot_id: str, domain: str) -> 
     base_url = f"https://www.{domain}"
     referer = f"{base_url}/lot/{lot_id}"
     try:
-        resp = await _get(client, f"{base_url}/public/data/lotdetails/solr/{lot_id}", referer, timeout=18.0)
+        resp = await _get(client, f"{base_url}/public/data/lotdetails/solr/{lot_id}", referer, timeout=9.0)
     except httpx.HTTPError:
         return None, "error"
     if resp.status_code in (401, 403, 429):
@@ -459,7 +405,7 @@ async def _fetch_copart(client: httpx.AsyncClient, lot_id: str, domain: str) -> 
                 client,
                 f"{base_url}/public/data/lotdetails/solr/lotImages/{lot_id}/{region_code}",
                 referer,
-                timeout=14.0,
+                timeout=7.0,
             )
             if img_resp.status_code == 200:
                 payload_data = img_resp.json().get("data") or {}
@@ -790,10 +736,12 @@ async def _fetch_iaai_archive_snippets(client: httpx.AsyncClient, lot_number: st
             r = await client.get(
                 search_url,
                 headers={"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9"},
-                timeout=12.0,
+                timeout=5.0,
             )
             if r.status_code == 200 and r.text:
                 combined_text += " " + BeautifulSoup(r.text, "html.parser").get_text(" ", strip=True)
+                if VIN_IN_TEXT_RE.search(combined_text.upper()):
+                    break
         except httpx.HTTPError:
             continue
     if not combined_text.strip():
@@ -834,14 +782,14 @@ async def _fetch_iaai(client: httpx.AsyncClient, url: str, lot_number: str = "")
     if lot_number:
         candidate_urls.append((f"https://www.iaai.com/VehicleDetail/{lot_number}~US", False))
         candidate_urls.append((f"https://www.iaai.com/VehicleDetail/{lot_number}~PS", True))
-    if "iaai24.com" not in clean_url.lower():
+    elif "iaai24.com" not in clean_url.lower():
         candidate_urls.append((clean_url, False))
 
     last_status = 0
-    for target_url, is_arch in candidate_urls:
+    for target_url, is_arch in candidate_urls[:2]:
         resp = None
         try:
-            resp = await _get(client, target_url, "https://www.iaai.com/", timeout=20.0, render=False, use_iaai_auth=True)
+            resp = await _get(client, target_url, "https://www.iaai.com/", timeout=7.0, render=False, use_iaai_auth=True)
             last_status = resp.status_code
             print(f"[IAAI] url={target_url} render=False status={resp.status_code} len={len(resp.text)}")
         except httpx.HTTPError as e:
@@ -852,9 +800,9 @@ async def _fetch_iaai(client: httpx.AsyncClient, url: str, lot_number: str = "")
             if parsed_data:
                 return parsed_data, ""
 
-        if SCRAPER_API_KEY:
+        if SCRAPER_API_KEY and not is_arch:
             try:
-                r_render = await _get(client, target_url, "https://www.iaai.com/", timeout=28.0, render=True, use_iaai_auth=True)
+                r_render = await _get(client, target_url, "https://www.iaai.com/", timeout=12.0, render=True, use_iaai_auth=True)
                 last_status = r_render.status_code
                 print(f"[IAAI] url={target_url} render=True status={r_render.status_code} len={len(r_render.text)}")
                 if r_render.status_code == 200:
@@ -887,7 +835,7 @@ async def _search_vin_images(vin: str, extra_query: str = "") -> list[str]:
     if extra_query.strip():
         queries.append(f"{clean_vin} {extra_query.strip()}")
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=6.0), follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=4.0), follow_redirects=True) as client:
             for q_str in queries:
                 for search_url, referer in (
                     (f"https://www.bing.com/images/search?q={quote(q_str)}&form=HDRSC2", "https://www.bing.com/"),
@@ -959,7 +907,7 @@ async def proxy_image(url: str) -> Response:
     try:
         async with _client() as client:
             for cand in candidates:
-                resp = await client.get(cand, headers=headers, timeout=15.0)
+                resp = await client.get(cand, headers=headers, timeout=10.0)
                 if resp.status_code == 200 and resp.content and len(resp.content) > 256:
                     ct = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip().lower()
                     if not ct.startswith("image/"):
