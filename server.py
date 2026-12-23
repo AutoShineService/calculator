@@ -553,6 +553,24 @@ def _extract_json_blobs(soup: BeautifulSoup) -> list[Any]:
     return blobs
 
 
+def _extract_label_value_pairs(soup: BeautifulSoup) -> dict[str, str]:
+    pairs: dict[str, str] = {}
+    for row in soup.find_all("tr"):
+        cells = [c.get_text(" ", strip=True) for c in row.find_all(["th", "td"])]
+        if len(cells) >= 2 and cells[0] and cells[1]:
+            pairs[cells[0].lower()] = cells[1]
+    for container in soup.find_all(["dl", "div", "li"]):
+        labels = container.find_all(["dt", "label"], recursive=False)
+        for lbl in labels:
+            nxt = lbl.find_next_sibling()
+            if nxt:
+                k = lbl.get_text(" ", strip=True).rstrip(":").lower()
+                v = nxt.get_text(" ", strip=True)
+                if k and v and len(k) < 50:
+                    pairs.setdefault(k, v)
+    return pairs
+
+
 def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_archive: bool = False) -> dict[str, Any] | None:
     if not html_text or len(html_text) < 300:
         return None
@@ -561,6 +579,7 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
 
     soup = BeautifulSoup(html_text, "html.parser")
     blobs = _extract_json_blobs(soup)
+    kv = _extract_label_value_pairs(soup)
 
     vin = ""
     masked_vin = ""
@@ -652,6 +671,31 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
             if isinstance(s_cand, str) and s_cand.strip():
                 seller = s_cand.strip()
 
+    for k, v in kv.items():
+        if not fuel_raw and ("fuel type" in k or k == "fuel"):
+            fuel_raw = v
+        if not doc_type and ("title/sale doc" in k or "title" in k):
+            doc_type = v
+        if not seller and "seller" in k:
+            seller = v
+        if not odometer and "odometer" in k:
+            odometer = v
+        if not primary_damage and ("primary damage" in k or "loss" in k):
+            primary_damage = v
+        if not location_text and ("selling branch" in k or "location" in k):
+            location_text = v
+        if not acv and "actual cash value" in k:
+            acv = _parse_price(v)
+        if volume <= 0 and "engine" in k:
+            volume = _parse_volume(v)
+
+    h1 = soup.find(["h1", "h2"])
+    h1_text = h1.get_text(" ", strip=True) if h1 else ""
+    if year is None and h1_text:
+        ym = re.search(r"\b(199\d|20[0-2]\d)\b", h1_text)
+        if ym:
+            year = int(ym.group(1))
+
     page_text = soup.get_text(" ", strip=True)
     if not vin:
         vm = VIN_IN_TEXT_RE.search(page_text.upper())
@@ -704,7 +748,7 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
         if len(images) >= 14:
             break
 
-    title = " ".join(x for x in (str(year or ""), make, model) if x).upper().strip()
+    title = " ".join(x for x in (str(year or ""), make, model) if x).upper().strip() or h1_text.upper().strip()
     if is_not_found_view and not any([vin, masked_vin, make, model, bid, acv]):
         return None
     if not any([vin, masked_vin, make, model, images, bid, acv, odometer]):
@@ -832,6 +876,8 @@ async def _fetch_iaai(
         deadline = time.monotonic() + SCAN_BUDGET_SEC
     clean_url = _normalize_incoming_url(url)
     candidate_urls: list[tuple[str, bool]] = []
+    if "iaai24.com" in clean_url.lower():
+        candidate_urls.append((clean_url, False))
     if lot_number:
         candidate_urls.append((f"https://www.iaai.com/VehicleDetail/{lot_number}~US", False))
         candidate_urls.append((f"https://www.iaai.com/VehicleDetail/{lot_number}~PS", True))
@@ -839,7 +885,7 @@ async def _fetch_iaai(
         candidate_urls.append((clean_url, False))
 
     last_status = 0
-    for target_url, is_arch in candidate_urls[:2]:
+    for target_url, is_arch in candidate_urls[:3]:
         rem = deadline - time.monotonic()
         if rem < 1.5:
             break
