@@ -31,10 +31,12 @@ SCRAPER_PARAMS = os.getenv("SCRAPER_PARAMS", "country_code=us").strip()
 PROXY_URL = os.getenv("PROXY_URL", "").strip() or None
 ENABLE_DEBUG = os.getenv("ENABLE_DEBUG") == "1"
 
+HISTORY_API_URL = os.getenv("AUCTION_HISTORY_API_URL", "").strip()
+HISTORY_API_KEY = os.getenv("AUCTION_HISTORY_API_KEY", "").strip()
+
 
 def _sanitize_cookie(raw: str) -> str:
     cleaned = re.sub(r"[\r\n]+", " ", (raw or "").strip())
-    # Отбрасываем не-ASCII символы, которые ломают заголовки HTTP/1.1 в httpx
     return "".join(ch for ch in cleaned if 32 <= ord(ch) < 127).strip()
 
 
@@ -101,30 +103,35 @@ class ScanRequest(BaseModel):
 
 _CACHE: dict[str, tuple[float, Any]] = {}
 CACHE_TTL = 900
+NOT_FOUND_TTL = 60
+VIN_DECODE_TTL = 86400
 CACHE_MAX = 256
 SCAN_BUDGET_SEC = 13.5
 
 
 def _cache_get(key: str) -> Any:
     hit = _CACHE.get(key)
-    if hit and time.time() - hit[0] < CACHE_TTL:
+    if hit and time.time() < hit[0]:
         return hit[1]
     _CACHE.pop(key, None)
     return None
 
 
-def _cache_put(key: str, value: Any) -> None:
+def _cache_put_ttl(key: str, value: Any, ttl: int) -> None:
     if len(_CACHE) >= CACHE_MAX:
         _CACHE.pop(min(_CACHE, key=lambda k: _CACHE[k][0]), None)
-    _CACHE[key] = (time.time(), value)
+    _CACHE[key] = (time.time() + ttl, value)
+
+
+def _cache_put(key: str, value: Any) -> None:
+    _cache_put_ttl(key, value, CACHE_TTL)
 
 
 def _normalize_incoming_url(raw_url: str) -> str:
     s = (raw_url or "").strip()
     if not s:
         return ""
-    s = re.sub(r"/VehilceDetail/", "/VehicleDetail/", s, flags=re.I)
-    return s
+    return re.sub(r"/VehilceDetail/", "/VehicleDetail/", s, flags=re.I)
 
 
 def _extract_state_from_text(text: str) -> str:
@@ -750,6 +757,7 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
         "image_url": images[0] if images else "",
         "images": images[:14],
         "details": details,
+        "found_in_archive": bool(is_archive or is_not_found_view),
     }
 
 
@@ -774,7 +782,6 @@ async def _fetch_iaai_archive_snippets(client: httpx.AsyncClient, lot_number: st
             )
             if r.status_code == 200 and r.text:
                 soup = BeautifulSoup(r.text, "html.parser")
-                # Берём только сниппеты результатов, без футера/навигации
                 snippets = [
                     el.get_text(" ", strip=True)
                     for el in soup.select(".result__snippet, .b_caption p, li.b_algo")
@@ -811,6 +818,7 @@ async def _fetch_iaai_archive_snippets(client: httpx.AsyncClient, lot_number: st
         "sale_status": "Архів / Продано",
         "doc_type": doc_type,
         "details": details,
+        "found_in_archive": True,
     }
 
 
@@ -882,6 +890,141 @@ async def _fetch_iaai(
     if last_status in (401, 403, 429):
         return None, "blocked"
     return None, "not_found"
+
+
+async def _fetch_auction_history(
+    client: httpx.AsyncClient,
+    auction: str,
+    lot_number: str,
+    vin: str = "",
+) -> dict[str, Any] | None:
+    if not HISTORY_API_URL or (not lot_number and not vin):
+        return None
+    params: dict[str, str] = {}
+    if auction in ("Copart", "IAAI"):
+        params["auction"] = auction.lower()
+    if lot_number:
+        params["lot"] = lot_number
+    if vin:
+        params["vin"] = vin
+
+    headers = {"User-Agent": UA, "Accept": "application/json"}
+    if HISTORY_API_KEY:
+        headers["Authorization"] = f"Bearer {HISTORY_API_KEY}"
+        headers["X-API-Key"] = HISTORY_API_KEY
+
+    try:
+        resp = await client.get(HISTORY_API_URL, params=params, headers=headers, timeout=6.0)
+        if resp.status_code != 200:
+            return None
+        payload = resp.json()
+    except (httpx.HTTPError, ValueError):
+        return None
+
+    data = payload.get("data") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else payload
+    if not isinstance(data, dict):
+        return None
+
+    found_vin = str(data.get("vin") or vin or "").strip().upper()
+    if not VIN_RE.fullmatch(found_vin):
+        found_vin = ""
+
+    year_val = data.get("year")
+    year = int(year_val) if str(year_val or "").isdigit() else None
+    make = str(data.get("make") or "").strip()
+    model = str(data.get("model") or "").strip()
+    fuel_raw = str(data.get("fuel") or data.get("fuel_type") or "").strip()
+    volume = _parse_volume(str(data.get("engine") or data.get("displacement") or ""))
+    state = _extract_state_from_text(str(data.get("state") or data.get("location") or ""))
+    bid = _parse_price(data.get("sold_price") or data.get("final_bid") or data.get("bid"))
+    acv = _parse_price(data.get("acv") or data.get("actual_cash_value"))
+    doc_type = str(data.get("title_doc") or data.get("doc_type") or "").strip()
+    seller = str(data.get("seller") or "").strip()
+    sale_status = str(data.get("sale_status") or data.get("status") or "Архів / Продано").strip()
+
+    raw_imgs = data.get("images") if isinstance(data.get("images"), list) else []
+    images: list[str] = []
+    for item in raw_imgs:
+        norm = _normalize_photo_candidate(item, "https://www.iaai.com/")
+        if norm:
+            hd = _best_image_url(norm)
+            if hd not in images:
+                images.append(hd)
+        if len(images) >= 14:
+            break
+
+    if not any([found_vin, year, make, model, bid, acv, doc_type, images]):
+        return None
+
+    details = [
+        {"label": "Лот / Stock", "value": lot_number},
+        {"label": "Статус продажу", "value": sale_status},
+        {"label": "Документи / Title", "value": doc_type},
+        {"label": "Продавець", "value": seller},
+        {"label": "Actual Cash Value", "value": f"${acv:,}" if acv else ""},
+    ]
+    return {
+        "auction": auction,
+        "lot_number": lot_number,
+        "title": " ".join(x for x in (str(year or ""), make, model) if x).upper() or f"{auction} #{lot_number} (АРХІВ)",
+        "year": year,
+        "make": make,
+        "model": model,
+        "vin": found_vin,
+        "engine": _fuel_to_engine(fuel_raw) if fuel_raw else "",
+        "fuel_raw": fuel_raw,
+        "volume": volume,
+        "state": state,
+        "region": "CA" if state in CA_PROVINCES else "US",
+        "bid": bid or acv,
+        "acv": acv,
+        "sale_status": sale_status,
+        "doc_type": doc_type,
+        "seller": seller,
+        "image_url": images[0] if images else "",
+        "images": images,
+        "details": [d for d in details if d["value"]],
+        "found_in_archive": True,
+    }
+
+
+async def _decode_vin_nhtsa(client: httpx.AsyncClient, vin: str) -> dict[str, Any]:
+    clean_vin = (vin or "").strip().upper()
+    if not VIN_RE.fullmatch(clean_vin):
+        return {}
+    cache_key = f"VIN_NHTSA:{clean_vin}"
+    cached = _cache_get(cache_key)
+    if isinstance(cached, dict):
+        return cached
+
+    try:
+        resp = await client.get(
+            f"https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValuesExtended/{clean_vin}?format=json",
+            timeout=5.0,
+        )
+        if resp.status_code != 200:
+            return {}
+        results = (resp.json() or {}).get("Results") or []
+        row = results[0] if results and isinstance(results[0], dict) else {}
+    except (httpx.HTTPError, ValueError):
+        return {}
+
+    year_s = str(row.get("ModelYear") or "").strip()
+    make = str(row.get("Make") or "").strip()
+    model = str(row.get("Model") or "").strip()
+    fuel_raw = str(row.get("FuelTypePrimary") or "").strip()
+    disp_l = _parse_volume(f"{row.get('DisplacementL') or ''}L")
+
+    decoded = {
+        "year": int(year_s) if year_s.isdigit() else None,
+        "make": make,
+        "model": model,
+        "fuel_raw": fuel_raw,
+        "engine": _fuel_to_engine(fuel_raw) if fuel_raw else "",
+        "volume": disp_l,
+    }
+    _cache_put_ttl(cache_key, decoded, VIN_DECODE_TTL)
+    return decoded
 
 
 async def _search_vin_images(vin: str, extra_query: str = "") -> list[str]:
@@ -1015,6 +1158,8 @@ async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
         "image_url": "",
         "images": [],
         "details": [],
+        "found_in_archive": False,
+        "reason": "unsupported",
         "parsed_ok": False,
     }
 
@@ -1024,7 +1169,9 @@ async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
 
     if base["lot_number"] and base["auction"] in ("Copart", "IAAI"):
         cached = _cache_get(cache_key)
-        if cached is not None:
+        if isinstance(cached, dict) and cached.get("_neg_reason"):
+            fetched, reason = None, str(cached["_neg_reason"])
+        elif isinstance(cached, dict):
             fetched, reason = cached, ""
         else:
             async with _client(total_timeout=SCAN_BUDGET_SEC) as client:
@@ -1033,8 +1180,24 @@ async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
                     fetched = _normalize_copart(raw, base["lot_number"], base["domain"]) if raw else None
                 else:
                     fetched, reason = await _fetch_iaai(client, url, base["lot_number"], deadline=deadline)
+
+                if not fetched and time.monotonic() < deadline - 1.5:
+                    hist = await _fetch_auction_history(client, base["auction"], base["lot_number"])
+                    if hist:
+                        fetched = hist
+                        reason = ""
+
+                if fetched and VIN_RE.fullmatch(str(fetched.get("vin") or "").upper()):
+                    if not fetched.get("make") or not fetched.get("model") or not fetched.get("volume"):
+                        vin_info = await _decode_vin_nhtsa(client, str(fetched["vin"]))
+                        for k in ("year", "make", "model", "fuel_raw", "engine", "volume"):
+                            if not fetched.get(k) and vin_info.get(k):
+                                fetched[k] = vin_info[k]
+
             if fetched:
                 _cache_put(cache_key, fetched)
+            elif reason == "not_found":
+                _cache_put_ttl(cache_key, {"_neg_reason": reason}, NOT_FOUND_TTL)
 
         if fetched:
             for k, v in fetched.items():
@@ -1050,16 +1213,20 @@ async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
                 or fetched.get("doc_type")
             )
 
+    result["reason"] = reason
     if result["parsed_ok"]:
-        result["message"] = (
-            "Дані лоту підтягнуто автоматично."
-            if result["images"]
-            else "Дані лоту підтягнуто, але аукціон не повернув фото."
-        )
+        if result.get("found_in_archive") or result.get("sale_status"):
+            result["message"] = "Дані лоту підтягнуто з архіву/історії — перевірте ставку вручну."
+        else:
+            result["message"] = (
+                "Дані лоту підтягнуто автоматично."
+                if result["images"]
+                else "Дані лоту підтягнуто, але аукціон не повернув фото."
+            )
     else:
         result["message"] = {
-            "blocked": "Аукціон заблокував запит з IP сервера. Додайте IAAI_COOKIE або проксі (SCRAPER_API_KEY / PROXY_URL).",
-            "not_found": "Лот не знайдено або вже знято з торгів — перевірте посилання.",
+            "blocked": "Аукціон заблокував запит з IP сервера. Додайте IAAI_COOKIE, проксі або AUCTION_HISTORY_API_URL.",
+            "not_found": "Лот не знайдено в активній базі та архіві — перевірте посилання або підключіть API історії.",
             "unsupported": "Для цього посилання автопарсинг недоступний — підставлено дані з посилання.",
         }.get(reason, "Не вдалося отримати дані лоту — підставлено дані з посилання.")
     return result
