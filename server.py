@@ -854,9 +854,8 @@ async def _fetch_iaai(
                 use_iaai_auth=bool(IAAI_COOKIE),
             )
             last_status = resp.status_code
-            print(f"[IAAI] url={target_url} render=False status={resp.status_code} len={len(resp.text)}")
-        except httpx.HTTPError as e:
-            print(f"[IAAI] url={target_url} render=False error={e}")
+        except httpx.HTTPError:
+            pass
 
         if resp is not None and resp.status_code == 200:
             parsed_data = _parse_iaai_html(resp.text, target_url, lot_number, is_archive=is_arch)
@@ -875,13 +874,12 @@ async def _fetch_iaai(
                     use_iaai_auth=bool(IAAI_COOKIE),
                 )
                 last_status = r_render.status_code
-                print(f"[IAAI] url={target_url} render=True status={r_render.status_code} len={len(r_render.text)}")
                 if r_render.status_code == 200:
                     parsed_data = _parse_iaai_html(r_render.text, target_url, lot_number, is_archive=is_arch)
                     if parsed_data:
                         return parsed_data, ""
-            except httpx.HTTPError as e:
-                print(f"[IAAI] url={target_url} render=True error={e}")
+            except httpx.HTTPError:
+                pass
 
     archive_data = await _fetch_iaai_archive_snippets(client, lot_number, deadline)
     if archive_data:
