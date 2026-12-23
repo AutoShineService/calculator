@@ -17,18 +17,34 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = BASE_DIR / "static" if (BASE_DIR / "static").is_dir() else BASE_DIR
 WEB_FILES = {"index.html", "app.js", "calc.js", "styles.css", "logo.png"}
 
-ALLOWED_ORIGINS = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()]
+
+def _env_list(name: str, default: list[str]) -> list[str]:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    return [x.strip() for x in raw.split(",") if x.strip()]
+
+
+ALLOWED_ORIGINS = _env_list("ALLOWED_ORIGINS", ["*"])
 SCRAPER_API_KEY = os.getenv("SCRAPER_API_KEY", "").strip()
 SCRAPER_PARAMS = os.getenv("SCRAPER_PARAMS", "country_code=us").strip()
 PROXY_URL = os.getenv("PROXY_URL", "").strip() or None
 ENABLE_DEBUG = os.getenv("ENABLE_DEBUG") == "1"
 
-IAAI_COOKIE = os.getenv("IAAI_COOKIE", "").strip()
+
+def _sanitize_cookie(raw: str) -> str:
+    cleaned = re.sub(r"[\r\n]+", " ", (raw or "").strip())
+    # Отбрасываем не-ASCII символы, которые ломают заголовки HTTP/1.1 в httpx
+    return "".join(ch for ch in cleaned if 32 <= ord(ch) < 127).strip()
+
+
+IAAI_COOKIE = _sanitize_cookie(os.getenv("IAAI_COOKIE", ""))
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
+
 US_STATES = set(
     "AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC".split()
 )
@@ -73,6 +89,7 @@ app = FastAPI(title="AutoShine Import API")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
+    allow_credentials=ALLOWED_ORIGINS != ["*"],
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
 )
@@ -85,6 +102,7 @@ class ScanRequest(BaseModel):
 _CACHE: dict[str, tuple[float, Any]] = {}
 CACHE_TTL = 900
 CACHE_MAX = 256
+SCAN_BUDGET_SEC = 13.5
 
 
 def _cache_get(key: str) -> Any:
@@ -105,7 +123,8 @@ def _normalize_incoming_url(raw_url: str) -> str:
     s = (raw_url or "").strip()
     if not s:
         return ""
-    return re.sub(r"/VehilceDetail/", "/VehicleDetail/", s, flags=re.I)
+    s = re.sub(r"/VehilceDetail/", "/VehicleDetail/", s, flags=re.I)
+    return s
 
 
 def _extract_state_from_text(text: str) -> str:
@@ -137,13 +156,13 @@ def _extract_doc_from_text(text: str) -> str:
 
 def _parse_price(val: Any) -> int:
     if isinstance(val, (int, float)):
-        return int(val) if val > 0 else 0
+        return int(val) if 0 < val < 5_000_000 else 0
     if isinstance(val, str):
         nums = re.findall(r"\d[\d,]*(?:\.\d+)?", val)
         if nums:
             try:
                 n = float(nums[0].replace(",", ""))
-                return int(n) if n > 0 else 0
+                return int(n) if 0 < n < 5_000_000 else 0
             except ValueError:
                 return 0
     return 0
@@ -172,7 +191,7 @@ def _extract_lot_info_from_url(url: str) -> dict[str, Any]:
     )
     lot_number = m.group(1) if m else ""
 
-    ignored = {"lot", "vehicledetail", "catalog", "cars", "auto", "ps", "us"}
+    ignored = {"lot", "vehicledetail", "catalog", "cars", "auto", "ps", "us", "ca"}
     slugs = [
         p
         for p in path.split("/")
@@ -183,10 +202,10 @@ def _extract_lot_info_from_url(url: str) -> dict[str, Any]:
         if slugs
         else []
     )
-    words = [w for w in words if w and "~" not in w and not re.fullmatch(r"\d{6,8}", w)]
+    words = [w for w in words if w and "~" not in w and not re.fullmatch(r"\d{5,8}", w)]
 
     year = None
-    yi = next((i for i, w in enumerate(words) if re.fullmatch(r"(19|20)\d{2}", w)), -1)
+    yi = next((i for i, w in enumerate(words) if re.fullmatch(r"(199\d|20[0-2]\d)", w)), -1)
     if yi >= 0:
         year = int(words[yi])
 
@@ -212,10 +231,11 @@ def _extract_lot_info_from_url(url: str) -> dict[str, Any]:
     }
 
 
-def _client() -> httpx.AsyncClient:
+def _client(total_timeout: float = 8.0) -> httpx.AsyncClient:
     kwargs: dict[str, Any] = {
-        "timeout": httpx.Timeout(10.0, connect=4.0),
+        "timeout": httpx.Timeout(total_timeout, connect=3.5),
         "follow_redirects": True,
+        "max_redirects": 5,
     }
     if PROXY_URL:
         kwargs["proxy"] = PROXY_URL
@@ -226,7 +246,7 @@ async def _get(
     client: httpx.AsyncClient,
     url: str,
     referer: str,
-    timeout: float = 7.0,
+    timeout: float = 6.0,
     render: bool = False,
     use_iaai_auth: bool = False,
 ) -> httpx.Response:
@@ -242,7 +262,7 @@ async def _get(
             f"{'&' + extra if extra else ''}"
         )
         headers = {"Cookie": cookie_header} if cookie_header else {}
-        return await client.get(wrapped, headers=headers, timeout=max(timeout, 12.0))
+        return await client.get(wrapped, headers=headers, timeout=max(timeout, 9.0))
 
     headers = {
         "User-Agent": UA,
@@ -273,13 +293,17 @@ def _yes_no(v: Any) -> str:
 def _parse_volume(text: str) -> float:
     m = re.search(r"(\d+(?:\.\d+)?)\s*L\b", text, re.I)
     if m:
-        return float(m.group(1))
-    m = re.search(r"(\d{3,4})\s*(?:cc|cm3)", text, re.I)
-    return round(int(m.group(1)) / 1000, 1) if m else 0.0
+        val = float(m.group(1))
+        return val if 0.5 <= val <= 10.0 else 0.0
+    m = re.search(r"\b(\d{3,4})\s*(?:cc|cm3)\b", text, re.I)
+    if m:
+        val = round(int(m.group(1)) / 1000, 1)
+        return val if 0.5 <= val <= 10.0 else 0.0
+    return 0.0
 
 
 def _fuel_to_engine(ft: str) -> str:
-    u = ft.upper().strip()
+    u = (ft or "").upper().strip()
     if not u:
         return ""
     if "DIESEL" in u:
@@ -300,6 +324,8 @@ def _is_valid_image_url(raw: str) -> bool:
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return False
     host_l = parsed.netloc.lower()
+    if host_l in ("localhost", "127.0.0.1", "0.0.0.0") or host_l.endswith(".local"):
+        return False
     if any(skip in host_l for skip in BLOCKED_IMAGE_HOSTS):
         return False
     path_lower = f"{host_l}{parsed.path}".lower()
@@ -384,7 +410,7 @@ async def _fetch_copart(client: httpx.AsyncClient, lot_id: str, domain: str) -> 
     base_url = f"https://www.{domain}"
     referer = f"{base_url}/lot/{lot_id}"
     try:
-        resp = await _get(client, f"{base_url}/public/data/lotdetails/solr/{lot_id}", referer, timeout=9.0)
+        resp = await _get(client, f"{base_url}/public/data/lotdetails/solr/{lot_id}", referer, timeout=6.5)
     except httpx.HTTPError:
         return None, "error"
     if resp.status_code in (401, 403, 429):
@@ -405,7 +431,7 @@ async def _fetch_copart(client: httpx.AsyncClient, lot_id: str, domain: str) -> 
                 client,
                 f"{base_url}/public/data/lotdetails/solr/lotImages/{lot_id}/{region_code}",
                 referer,
-                timeout=7.0,
+                timeout=5.0,
             )
             if img_resp.status_code == 200:
                 payload_data = img_resp.json().get("data") or {}
@@ -469,6 +495,7 @@ def _normalize_copart(raw: dict[str, Any], lot_id: str, domain: str) -> dict[str
         "state": state,
         "region": "CA" if domain.endswith(".ca") or state in CA_PROVINCES else "US",
         "bid": bid,
+        "acv": 0,
         "sale_status": sale_status,
         "doc_type": doc_type,
         "seller": seller,
@@ -559,7 +586,7 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
                         masked_vin = m_mask.group(0)
         if year is None:
             y_cand = _deep_find(blob, "Year", "year", "modelYear", "model_year")
-            if y_cand is not None and re.fullmatch(r"(19|20)\d{2}", str(y_cand).strip()):
+            if y_cand is not None and re.fullmatch(r"(199\d|20[0-2]\d)", str(y_cand).strip()):
                 year = int(str(y_cand).strip())
         if not make:
             m_cand = _deep_find(blob, "Make", "make")
@@ -628,6 +655,10 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
         if mm:
             masked_vin = mm.group(0)
 
+    if not fuel_raw:
+        fm = re.search(r"Fuel\s*Type[:\s]+([A-Za-z0-9\s/-]{2,25})", page_text, re.I)
+        if fm:
+            fuel_raw = fm.group(1).strip()
     if not doc_type:
         doc_type = _extract_doc_from_text(page_text)
     if not state and location_text:
@@ -667,9 +698,9 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
             break
 
     title = " ".join(x for x in (str(year or ""), make, model) if x).upper().strip()
-    if is_not_found_view and not any([vin, masked_vin, make, model, bid]):
+    if is_not_found_view and not any([vin, masked_vin, make, model, bid, acv]):
         return None
-    if not any([vin, masked_vin, make, model, images, bid, odometer]):
+    if not any([vin, masked_vin, make, model, images, bid, acv, odometer]):
         return None
 
     sale_status = "Архів / Продано" if (is_archive or is_not_found_view) else ""
@@ -722,26 +753,37 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
     }
 
 
-async def _fetch_iaai_archive_snippets(client: httpx.AsyncClient, lot_number: str) -> dict[str, Any] | None:
-    if not lot_number:
+async def _fetch_iaai_archive_snippets(client: httpx.AsyncClient, lot_number: str, deadline: float) -> dict[str, Any] | None:
+    if not lot_number or time.monotonic() >= deadline:
         return None
-    q = f"iaai {lot_number} vin"
+    q = f'"iaai" "{lot_number}" vin'
     urls = (
         f"https://html.duckduckgo.com/html/?q={quote(q)}",
         f"https://www.bing.com/search?q={quote(q)}",
     )
     combined_text = ""
     for search_url in urls:
+        rem = deadline - time.monotonic()
+        if rem < 1.5:
+            break
         try:
             r = await client.get(
                 search_url,
                 headers={"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9"},
-                timeout=5.0,
+                timeout=min(4.0, rem),
             )
             if r.status_code == 200 and r.text:
-                combined_text += " " + BeautifulSoup(r.text, "html.parser").get_text(" ", strip=True)
-                if VIN_IN_TEXT_RE.search(combined_text.upper()):
-                    break
+                soup = BeautifulSoup(r.text, "html.parser")
+                # Берём только сниппеты результатов, без футера/навигации
+                snippets = [
+                    el.get_text(" ", strip=True)
+                    for el in soup.select(".result__snippet, .b_caption p, li.b_algo")
+                ]
+                txt = " ".join(snippets) if snippets else ""
+                if lot_number in txt:
+                    combined_text += " " + txt
+                    if VIN_IN_TEXT_RE.search(combined_text.upper()):
+                        break
         except httpx.HTTPError:
             continue
     if not combined_text.strip():
@@ -749,34 +791,37 @@ async def _fetch_iaai_archive_snippets(client: httpx.AsyncClient, lot_number: st
 
     vin_m = VIN_IN_TEXT_RE.search(combined_text.upper())
     vin = vin_m.group(0) if vin_m else ""
-    year_m = re.search(r"\b(20\d{2}|199\d)\b", combined_text)
-    year = int(year_m.group(1)) if year_m else None
     state = _extract_state_from_text(combined_text)
     doc_type = _extract_doc_from_text(combined_text)
-    bid_m = re.search(r"\$\s*([\d,]{3,8})", combined_text)
-    bid = _parse_price(bid_m.group(1)) if bid_m else 0
-
-    if not any([vin, year, doc_type, bid]):
+    if not any([vin, doc_type]):
         return None
 
-    details = [{"label": "Лот / Stock", "value": lot_number}, {"label": "Статус продажу", "value": "Архів / Продано"}]
+    details = [
+        {"label": "Лот / Stock", "value": lot_number},
+        {"label": "Статус продажу", "value": "Архів / Продано"},
+    ]
     if doc_type:
         details.append({"label": "Документи / Title", "value": doc_type})
     return {
         "auction": "IAAI",
         "title": f"IAAI #{lot_number} (АРХІВ)",
-        "year": year,
         "vin": vin,
         "state": state,
         "region": "CA" if state in CA_PROVINCES else "US",
-        "bid": bid,
         "sale_status": "Архів / Продано",
         "doc_type": doc_type,
         "details": details,
     }
 
 
-async def _fetch_iaai(client: httpx.AsyncClient, url: str, lot_number: str = "") -> tuple[dict[str, Any] | None, str]:
+async def _fetch_iaai(
+    client: httpx.AsyncClient,
+    url: str,
+    lot_number: str = "",
+    deadline: float = 0.0,
+) -> tuple[dict[str, Any] | None, str]:
+    if deadline <= 0:
+        deadline = time.monotonic() + SCAN_BUDGET_SEC
     clean_url = _normalize_incoming_url(url)
     candidate_urls: list[tuple[str, bool]] = []
     if lot_number:
@@ -787,9 +832,19 @@ async def _fetch_iaai(client: httpx.AsyncClient, url: str, lot_number: str = "")
 
     last_status = 0
     for target_url, is_arch in candidate_urls[:2]:
+        rem = deadline - time.monotonic()
+        if rem < 1.5:
+            break
         resp = None
         try:
-            resp = await _get(client, target_url, "https://www.iaai.com/", timeout=7.0, render=False, use_iaai_auth=True)
+            resp = await _get(
+                client,
+                target_url,
+                "https://www.iaai.com/",
+                timeout=min(6.0, rem),
+                render=False,
+                use_iaai_auth=bool(IAAI_COOKIE),
+            )
             last_status = resp.status_code
             print(f"[IAAI] url={target_url} render=False status={resp.status_code} len={len(resp.text)}")
         except httpx.HTTPError as e:
@@ -800,9 +855,17 @@ async def _fetch_iaai(client: httpx.AsyncClient, url: str, lot_number: str = "")
             if parsed_data:
                 return parsed_data, ""
 
-        if SCRAPER_API_KEY and not is_arch:
+        rem = deadline - time.monotonic()
+        if SCRAPER_API_KEY and not is_arch and rem >= 4.0:
             try:
-                r_render = await _get(client, target_url, "https://www.iaai.com/", timeout=12.0, render=True, use_iaai_auth=True)
+                r_render = await _get(
+                    client,
+                    target_url,
+                    "https://www.iaai.com/",
+                    timeout=min(9.0, rem),
+                    render=True,
+                    use_iaai_auth=bool(IAAI_COOKIE),
+                )
                 last_status = r_render.status_code
                 print(f"[IAAI] url={target_url} render=True status={r_render.status_code} len={len(r_render.text)}")
                 if r_render.status_code == 200:
@@ -812,7 +875,7 @@ async def _fetch_iaai(client: httpx.AsyncClient, url: str, lot_number: str = "")
             except httpx.HTTPError as e:
                 print(f"[IAAI] url={target_url} render=True error={e}")
 
-    archive_data = await _fetch_iaai_archive_snippets(client, lot_number)
+    archive_data = await _fetch_iaai_archive_snippets(client, lot_number, deadline)
     if archive_data:
         return archive_data, ""
 
@@ -835,7 +898,7 @@ async def _search_vin_images(vin: str, extra_query: str = "") -> list[str]:
     if extra_query.strip():
         queries.append(f"{clean_vin} {extra_query.strip()}")
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=4.0), follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(6.5, connect=3.0), follow_redirects=True) as client:
             for q_str in queries:
                 for search_url, referer in (
                     (f"https://www.bing.com/images/search?q={quote(q_str)}&form=HDRSC2", "https://www.bing.com/"),
@@ -905,10 +968,13 @@ async def proxy_image(url: str) -> Response:
         "Sec-Fetch-Site": "cross-site",
     }
     try:
-        async with _client() as client:
+        async with _client(total_timeout=8.0) as client:
             for cand in candidates:
-                resp = await client.get(cand, headers=headers, timeout=10.0)
-                if resp.status_code == 200 and resp.content and len(resp.content) > 256:
+                try:
+                    resp = await client.get(cand, headers=headers, timeout=7.0)
+                except httpx.HTTPError:
+                    continue
+                if resp.status_code == 200 and resp.content and 256 < len(resp.content) <= 15_000_000:
                     ct = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip().lower()
                     if not ct.startswith("image/"):
                         ct = "image/jpeg"
@@ -928,6 +994,7 @@ async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
     if not url.startswith(("http://", "https://")):
         raise HTTPException(status_code=400, detail="Вставте коректне посилання на лот (http/https)")
 
+    deadline = time.monotonic() + SCAN_BUDGET_SEC
     base = _extract_lot_info_from_url(url)
     result: dict[str, Any] = {
         "auction": base["auction"],
@@ -942,6 +1009,7 @@ async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
         "volume": 0,
         "bid": 0,
         "acv": 0,
+        "sale_status": "",
         "seller": "",
         "doc_type": "",
         "image_url": "",
@@ -952,24 +1020,30 @@ async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
 
     cache_key = f"{base['auction']}:{base['lot_number']}:{base['domain']}:{url}"
     reason = "unsupported"
+    fetched: dict[str, Any] | None = None
+
     if base["lot_number"] and base["auction"] in ("Copart", "IAAI"):
         cached = _cache_get(cache_key)
         if cached is not None:
             fetched, reason = cached, ""
         else:
-            async with _client() as client:
+            async with _client(total_timeout=SCAN_BUDGET_SEC) as client:
                 if base["auction"] == "Copart":
                     raw, reason = await _fetch_copart(client, base["lot_number"], base["domain"])
                     fetched = _normalize_copart(raw, base["lot_number"], base["domain"]) if raw else None
                 else:
-                    fetched, reason = await _fetch_iaai(client, url, base["lot_number"])
+                    fetched, reason = await _fetch_iaai(client, url, base["lot_number"], deadline=deadline)
             if fetched:
                 _cache_put(cache_key, fetched)
+
         if fetched:
-            result.update({k: v for k, v in fetched.items() if v not in ("", None, [], 0)})
+            for k, v in fetched.items():
+                if v not in ("", None, [], 0):
+                    result[k] = v
             result["parsed_ok"] = bool(
                 fetched.get("vin")
                 or fetched.get("bid")
+                or fetched.get("acv")
                 or fetched.get("images")
                 or fetched.get("make")
                 or fetched.get("model")
@@ -996,7 +1070,7 @@ if ENABLE_DEBUG:
     async def debug_copart(lot_id: str, domain: str = "copart.com") -> dict[str, Any]:
         if not lot_id.isdigit() or domain not in ("copart.com", "copart.ca"):
             raise HTTPException(status_code=400, detail="bad lot or domain")
-        async with _client() as client:
+        async with _client(total_timeout=12.0) as client:
             raw, reason = await _fetch_copart(client, lot_id, domain)
         if not raw:
             raise HTTPException(status_code=502, detail=reason)
