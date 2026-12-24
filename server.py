@@ -414,7 +414,7 @@ def _collect_from_lot_fields(lot: dict[str, Any], base_url: str) -> list[str]:
 
 
 async def _fetch_copart(client: httpx.AsyncClient, lot_id: str, domain: str) -> tuple[dict[str, Any] | None, str]:
-    base_url = f"https://www.{domain}"
+    base_url = f"https://{domain}" if domain.startswith("www.") else f"https://www.{domain}"
     referer = f"{base_url}/lot/{lot_id}"
     try:
         resp = await _get(client, f"{base_url}/public/data/lotdetails/solr/{lot_id}", referer, timeout=6.5)
@@ -1259,7 +1259,7 @@ async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
 
     result["reason"] = reason
     if result["parsed_ok"]:
-        if result.get("found_in_archive") or result.get("sale_status"):
+        if result.get("found_in_archive"):
             result["message"] = "Дані лоту підтягнуто з архіву/історії — перевірте ставку вручну."
         else:
             result["message"] = (
