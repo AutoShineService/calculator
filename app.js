@@ -163,7 +163,7 @@
   }
 
   function isLikelyJunkImage(url) {
-    return /(bbb|accredited|business|logo|icon|sprite|badge|banner|avatar|favicon|watermark|placeholder)/i.test(url);
+    return /(bbb|accredited|business|logo|icon|sprite|badge|banner|avatar|favicon|watermark|placeholder|chromedata)/i.test(url);
   }
 
   function toProxiedUrl(url) {
