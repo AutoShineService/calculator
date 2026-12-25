@@ -106,7 +106,7 @@ CACHE_TTL = 900
 NOT_FOUND_TTL = 60
 VIN_DECODE_TTL = 86400
 CACHE_MAX = 256
-SCAN_BUDGET_SEC = 13.5
+SCAN_BUDGET_SEC = 18.0
 
 
 def _cache_get(key: str) -> Any:
@@ -238,9 +238,9 @@ def _extract_lot_info_from_url(url: str) -> dict[str, Any]:
     }
 
 
-def _client(total_timeout: float = 8.0) -> httpx.AsyncClient:
+def _client(total_timeout: float = 12.0) -> httpx.AsyncClient:
     kwargs: dict[str, Any] = {
-        "timeout": httpx.Timeout(total_timeout, connect=3.5),
+        "timeout": httpx.Timeout(total_timeout, connect=4.0),
         "follow_redirects": True,
         "max_redirects": 5,
     }
@@ -272,7 +272,7 @@ async def _get(
             f"{'&' + extra if extra else ''}"
         )
         headers = {"Cookie": cookie_header} if (cookie_header and is_iaai24) else {}
-        return await client.get(wrapped, headers=headers, timeout=max(timeout, 9.0))
+        return await client.get(wrapped, headers=headers, timeout=max(timeout, 12.0))
 
     headers = {
         "User-Agent": UA,
@@ -581,6 +581,13 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
     is_not_found_view = "DETAILSNOTFOUNDVIEW" in upper_html or "VEHICLE NOT FOUND" in upper_html
 
     soup = BeautifulSoup(html_text, "html.parser")
+    title_tag = soup.title.get_text(" ", strip=True) if soup.title else ""
+    markers = [
+        tok for tok in ("login", "sign in", "captcha", "cloudflare", "vin", "47458198")
+        if tok in html_text.lower()
+    ]
+    print(f"[iaai-parse] url={base_url} title={title_tag[:80]!r} markers={markers}", flush=True)
+
     blobs = _extract_json_blobs(soup)
     kv = _extract_label_value_pairs(soup)
 
@@ -730,11 +737,14 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
             bid = _parse_price(pm.group(1))
 
     images: list[str] = []
-    og_img = soup.find("meta", property="og:image")
-    if og_img and og_img.get("content"):
-        norm_og = _normalize_photo_candidate(str(og_img["content"]).strip(), base_url)
-        if norm_og:
-            images.append(_best_image_url(norm_og))
+    for meta_prop in ("og:image", "twitter:image"):
+        m_img = soup.find("meta", property=meta_prop) or soup.find("meta", attrs={"name": meta_prop})
+        if m_img and m_img.get("content"):
+            norm_m = _normalize_photo_candidate(str(m_img["content"]).strip(), base_url)
+            if norm_m:
+                hd = _best_image_url(norm_m)
+                if hd not in images:
+                    images.append(hd)
 
     for img in soup.find_all("img"):
         for attr in ("data-src", "data-lazy-src", "data-original", "src"):
@@ -894,6 +904,27 @@ async def _fetch_iaai(
             break
         is_iaai24 = "iaai24.com" in urlparse(target_url).netloc.lower()
         use_auth = bool(IAAI_COOKIE) and (is_iaai24 or not SCRAPER_API_KEY)
+
+        if SCRAPER_API_KEY and is_iaai24 and not is_arch:
+            try:
+                r_render = await _get(
+                    client,
+                    target_url,
+                    "https://www.iaai.com/",
+                    timeout=min(14.0, rem),
+                    render=True,
+                    use_iaai_auth=use_auth,
+                )
+                last_status = r_render.status_code
+                print(f"[iaai] url={target_url} render=1 status={r_render.status_code} len={len(r_render.text or '')}", flush=True)
+                if r_render.status_code == 200:
+                    parsed_data = _parse_iaai_html(r_render.text, target_url, lot_number, is_archive=is_arch)
+                    if parsed_data:
+                        return parsed_data, ""
+            except httpx.HTTPError as exc:
+                print(f"[iaai] url={target_url} render=1 err={type(exc).__name__}", flush=True)
+            continue
+
         resp = None
         try:
             resp = await _get(
@@ -915,14 +946,13 @@ async def _fetch_iaai(
                 return parsed_data, ""
 
         rem = deadline - time.monotonic()
-        min_rem_for_render = 2.5 if is_iaai24 else 4.0
-        if SCRAPER_API_KEY and not is_arch and rem >= min_rem_for_render:
+        if SCRAPER_API_KEY and not is_arch and rem >= 4.0:
             try:
                 r_render = await _get(
                     client,
                     target_url,
                     "https://www.iaai.com/",
-                    timeout=min(9.0, rem),
+                    timeout=min(12.0, rem),
                     render=True,
                     use_iaai_auth=use_auth,
                 )
@@ -1309,8 +1339,8 @@ for _name in WEB_FILES:
     if (WEB_DIR / _name).is_file():
         app.add_api_route(f"/{_name}", _static(_name), methods=["GET"], include_in_schema=False)
 if (WEB_DIR / "index.html").is_file():
-    app.add_api_route("/", _static("index.html"), methods=["GET"], include_in_schema=False)
+    app.add_api_route("/", _static("index.html"), methods=["GET", "HEAD"], include_in_schema=False)
 else:
-    @app.get("/")
+    @app.api_route("/", methods=["GET", "HEAD"])
     async def root() -> dict[str, str]:
         return {"service": "AutoShine Import API", "docs": "/docs"}
