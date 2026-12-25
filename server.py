@@ -258,17 +258,20 @@ async def _get(
     use_iaai_auth: bool = False,
 ) -> httpx.Response:
     cookie_header = IAAI_COOKIE if use_iaai_auth else ""
+    is_iaai24 = "iaai24.com" in urlparse(url).netloc.lower()
 
     if SCRAPER_API_KEY:
         extra = SCRAPER_PARAMS
         if render and "render=" not in extra:
             extra = f"{extra}&render=true" if extra else "render=true"
+        if cookie_header and is_iaai24 and "keep_headers=" not in extra:
+            extra = f"{extra}&keep_headers=true" if extra else "keep_headers=true"
         wrapped = (
             f"https://api.scraperapi.com/?api_key={SCRAPER_API_KEY}"
             f"&url={quote(url, safe='')}"
             f"{'&' + extra if extra else ''}"
         )
-        headers = {"Cookie": cookie_header} if cookie_header else {}
+        headers = {"Cookie": cookie_header} if (cookie_header and is_iaai24) else {}
         return await client.get(wrapped, headers=headers, timeout=max(timeout, 9.0))
 
     headers = {
@@ -889,6 +892,8 @@ async def _fetch_iaai(
         rem = deadline - time.monotonic()
         if rem < 1.5:
             break
+        is_iaai24 = "iaai24.com" in urlparse(target_url).netloc.lower()
+        use_auth = bool(IAAI_COOKIE) and (is_iaai24 or not SCRAPER_API_KEY)
         resp = None
         try:
             resp = await _get(
@@ -897,11 +902,12 @@ async def _fetch_iaai(
                 "https://www.iaai.com/",
                 timeout=min(6.0, rem),
                 render=False,
-                use_iaai_auth=bool(IAAI_COOKIE),
+                use_iaai_auth=use_auth,
             )
             last_status = resp.status_code
-        except httpx.HTTPError:
-            pass
+            print(f"[iaai] url={target_url} render=0 status={resp.status_code} len={len(resp.text or '')}", flush=True)
+        except httpx.HTTPError as exc:
+            print(f"[iaai] url={target_url} render=0 err={type(exc).__name__}", flush=True)
 
         if resp is not None and resp.status_code == 200:
             parsed_data = _parse_iaai_html(resp.text, target_url, lot_number, is_archive=is_arch)
@@ -909,7 +915,8 @@ async def _fetch_iaai(
                 return parsed_data, ""
 
         rem = deadline - time.monotonic()
-        if SCRAPER_API_KEY and not is_arch and rem >= 4.0:
+        min_rem_for_render = 2.5 if is_iaai24 else 4.0
+        if SCRAPER_API_KEY and not is_arch and rem >= min_rem_for_render:
             try:
                 r_render = await _get(
                     client,
@@ -917,15 +924,16 @@ async def _fetch_iaai(
                     "https://www.iaai.com/",
                     timeout=min(9.0, rem),
                     render=True,
-                    use_iaai_auth=bool(IAAI_COOKIE),
+                    use_iaai_auth=use_auth,
                 )
                 last_status = r_render.status_code
+                print(f"[iaai] url={target_url} render=1 status={r_render.status_code} len={len(r_render.text or '')}", flush=True)
                 if r_render.status_code == 200:
                     parsed_data = _parse_iaai_html(r_render.text, target_url, lot_number, is_archive=is_arch)
                     if parsed_data:
                         return parsed_data, ""
-            except httpx.HTTPError:
-                pass
+            except httpx.HTTPError as exc:
+                print(f"[iaai] url={target_url} render=1 err={type(exc).__name__}", flush=True)
 
     archive_data = await _fetch_iaai_archive_snippets(client, lot_number, deadline)
     if archive_data:
