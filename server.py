@@ -70,14 +70,15 @@ STATE_NAME_TO_CODE = {
 }
 
 BAD_URL_PATTERNS = re.compile(
-    r"(^|/|_|-)(logo|icon|sprite|avatar|banner|badge|watermark|placeholder|blank|spacer|favicon|thumb_blank|no-image|nophoto|alien|emoji|clipart|cartoon)(/|_|-|\.|\?|$)",
+    r"(^|/|_|-)(logo|icon|sprite|avatar|banner|badge|watermark|placeholder|blank|spacer|favicon|thumb_blank|no-image|nophoto|alien|emoji|clipart|cartoon|disney|anime|movie|wallpaper|meme)(/|_|-|\.|\?|$)",
     re.I,
 )
 BLOCKED_IMAGE_HOSTS = (
     "bing.com", "microsoft.com", "duckduckgo.com", "gstatic.com", "doubleclick", "w3.org",
     "vecteezy.com", "pinterest.com", "pinimg.com", "pixabay.com", "clipart-library.com",
     "nicepng.com", "stickpng.com", "simpsonswiki.com", "emojiterra.com", "yaytext.com",
-    "pngimg.com", "vectorkhazana.com",
+    "pngimg.com", "vectorkhazana.com", "tiktok.com", "instagram.com", "facebook.com",
+    "fandom.com", "wikia.com",
 )
 VIN_RE = re.compile(r"^[A-HJ-NPR-Z0-9]{17}$", re.I)
 VIN_IN_TEXT_RE = re.compile(r"\b[A-HJ-NPR-Z0-9]{17}\b")
@@ -368,6 +369,19 @@ def _best_image_url(u: str) -> str:
     )
 
 
+def _extract_vin_from_text(text: str) -> tuple[str, str]:
+    if not text:
+        return "", ""
+    cleaned = re.sub(r"[^A-Za-z0-9*]", " ", text.upper())
+    m_full = VIN_IN_TEXT_RE.search(cleaned)
+    if m_full:
+        return m_full.group(0), ""
+    m_mask = MASKED_VIN_RE.search(cleaned)
+    if m_mask:
+        return "", m_mask.group(0)
+    return "", ""
+
+
 def _collect_from_images_list(lists: dict[str, Any], base_url: str) -> list[str]:
     out: list[str] = []
     priority_keys = [k for k in lists.keys() if re.search(r"high|full|lot|image|thumb", k, re.I)]
@@ -608,18 +622,24 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
     doc_type = ""
     seller = ""
 
+    for attr_name in ("data-vin", "data-vehicle-vin"):
+        node = soup.find(attrs={attr_name: True})
+        if node and not vin:
+            f_vin, m_vin = _extract_vin_from_text(str(node.get(attr_name) or ""))
+            if f_vin:
+                vin = f_vin
+            elif m_vin and not masked_vin:
+                masked_vin = m_vin
+
     for blob in blobs:
         if not vin:
             v_cand = _deep_find(blob, "VIN", "vin", "vinCode", "vin_code")
             if isinstance(v_cand, str):
-                up = v_cand.upper().strip()
-                m_full = VIN_IN_TEXT_RE.search(up)
-                if m_full:
-                    vin = m_full.group(0)
-                elif not masked_vin:
-                    m_mask = MASKED_VIN_RE.search(up)
-                    if m_mask:
-                        masked_vin = m_mask.group(0)
+                f_vin, m_vin = _extract_vin_from_text(v_cand)
+                if f_vin:
+                    vin = f_vin
+                elif m_vin and not masked_vin:
+                    masked_vin = m_vin
         if year is None:
             y_cand = _deep_find(blob, "Year", "year", "modelYear", "model_year")
             if y_cand is not None and re.fullmatch(r"(199\d|20[0-2]\d)", str(y_cand).strip()):
@@ -682,6 +702,12 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
                 seller = s_cand.strip()
 
     for k, v in kv.items():
+        if not vin and "vin" in k:
+            f_vin, m_vin = _extract_vin_from_text(v)
+            if f_vin:
+                vin = f_vin
+            elif m_vin and not masked_vin:
+                masked_vin = m_vin
         if not fuel_raw and ("fuel type" in k or k == "fuel"):
             fuel_raw = v
         if not doc_type and ("title/sale doc" in k or "title" in k):
@@ -708,13 +734,11 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
 
     page_text = soup.get_text(" ", strip=True)
     if not vin:
-        vm = VIN_IN_TEXT_RE.search(page_text.upper())
-        if vm:
-            vin = vm.group(0)
-    if not masked_vin:
-        mm = MASKED_VIN_RE.search(page_text.upper())
-        if mm:
-            masked_vin = mm.group(0)
+        f_vin, m_vin = _extract_vin_from_text(page_text)
+        if f_vin:
+            vin = f_vin
+        elif m_vin and not masked_vin:
+            masked_vin = m_vin
 
     if not fuel_raw:
         fm = re.search(r"Fuel\s*Type[:\s]+([A-Za-z0-9\s/-]{2,25})", page_text, re.I)
@@ -752,7 +776,7 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
             if not val:
                 continue
             norm = _normalize_photo_candidate(str(val).strip(), base_url)
-            if norm and re.search(r"iaai|vis\.|images\.|vehicle|lot", norm, re.I):
+            if norm and re.search(r"iaai|vis\.|images\.|vehicle|lot|photo|img|cdn", norm, re.I):
                 hd = _best_image_url(norm)
                 if hd not in images:
                     images.append(hd)
@@ -760,6 +784,20 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
                     break
         if len(images) >= 14:
             break
+
+    if not images:
+        for raw_match in re.findall(
+            r"https?://[^\s\"'<>\\&]+?\.(?:jpg|jpeg|png|webp)(?:\?[^\s\"'<>\\&]*)?",
+            html_text,
+            re.I,
+        ):
+            norm = _normalize_photo_candidate(unquote(raw_match.replace("\\/", "/")), base_url)
+            if norm:
+                hd = _best_image_url(norm)
+                if hd not in images:
+                    images.append(hd)
+            if len(images) >= 14:
+                break
 
     title = " ".join(x for x in (str(year or ""), make, model) if x).upper().strip() or h1_text.upper().strip()
     if is_not_found_view and not any([vin, masked_vin, make, model, bid, acv]):
@@ -1119,9 +1157,7 @@ async def _search_vin_images(vin: str, extra_query: str = "") -> list[str]:
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.9",
     }
-    queries = [clean_vin]
-    if extra_query.strip():
-        queries.append(f"{clean_vin} {extra_query.strip()}")
+    queries = [f'"{clean_vin}"', f'"{clean_vin}" copart OR iaai OR vehicle']
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(6.5, connect=3.0), follow_redirects=True) as client:
             for q_str in queries:
