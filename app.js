@@ -165,6 +165,10 @@
     return typeof u === "string" && /^https?:\/\//i.test(u.trim());
   }
 
+  function isLikelyJunkImage(url) {
+    return /(bbb|accredited|business|logo|icon|sprite|badge|banner|avatar|favicon|watermark|placeholder)/i.test(url);
+  }
+
   function toProxiedUrl(url) {
     return `${PROXY_IMG_URL}?url=${encodeURIComponent(url.trim())}`;
   }
@@ -184,11 +188,15 @@
 
   function resolveWorkingImage(url, onReady) {
     const clean = url.trim();
+    if (isLikelyJunkImage(clean)) {
+      onReady("");
+      return;
+    }
     const tryUrl = (candidate, allowProxy) => {
       const tester = new Image();
       tester.referrerPolicy = "no-referrer";
       tester.onload = () => {
-        if (tester.naturalWidth > 40 && tester.naturalHeight > 40) {
+        if (tester.naturalWidth >= 120 && tester.naturalHeight >= 80) {
           onReady(candidate);
         } else if (allowProxy) {
           tryUrl(toProxiedUrl(clean), false);
@@ -222,7 +230,7 @@
   }
 
   function renderGallery(images, token = scanToken) {
-    const unique = [...new Set((images || []).filter(isValidUrl))].slice(0, 14);
+    const unique = [...new Set((images || []).filter((u) => isValidUrl(u) && !isLikelyJunkImage(u)))].slice(0, 14);
     if (!els.lotThumbs) return;
     els.lotThumbs.replaceChildren();
     els.lotThumbs.hidden = true;
@@ -271,7 +279,7 @@
       const r = await fetch(`${VIN_PHOTOS_URL}?${qs.toString()}`, { signal: ctrl.signal });
       if (!r.ok) return [];
       const data = await r.json();
-      return Array.isArray(data?.images) ? data.images.filter(isValidUrl) : [];
+      return Array.isArray(data?.images) ? data.images.filter((u) => isValidUrl(u) && !isLikelyJunkImage(u)) : [];
     } catch {
       return [];
     } finally {
@@ -621,17 +629,25 @@
   }
 
   function classifyInput(raw) {
-    const s = (raw || "").trim();
+    const s = (raw || "").trim().replace(/\s+/g, "");
     if (isVin(s)) return { kind: "vin", vin: s.toUpperCase() };
     if (/^\d{7,10}$/.test(s)) return { kind: "url", url: `https://www.copart.com/lot/${s}` };
     if (/^https?:\/\//i.test(s)) return { kind: "url", url: normalizeLotUrl(s) };
-    return { kind: "invalid" };
+    if (/^[A-HJ-NPR-Z0-9]{16}$/i.test(s)) {
+      return { kind: "invalid", reason: "short_vin" };
+    }
+    return { kind: "invalid", reason: "format" };
   }
 
   async function scanLot() {
     const input = classifyInput(els.lotUrlInput?.value || "");
     if (input.kind === "invalid") {
-      setStatus("Вставте посилання на лот (http/https), номер лоту або 17-значний VIN.", true);
+      setStatus(
+        input.reason === "short_vin"
+          ? "У VIN 16 символів замість 17 — перевірте останній символ."
+          : "Вставте посилання на лот (http/https), номер лоту або 17-значний VIN.",
+        true
+      );
       return;
     }
     const token = ++scanToken;
