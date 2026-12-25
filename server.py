@@ -70,7 +70,7 @@ STATE_NAME_TO_CODE = {
 }
 
 BAD_URL_PATTERNS = re.compile(
-    r"(^|/|_|-)(logo|icon|sprite|avatar|banner|badge|watermark|placeholder|blank|spacer|favicon|thumb_blank|no-image|nophoto|alien|emoji|clipart|cartoon|disney|anime|movie|wallpaper|meme|accredited|business|bbb)(/|_|-|\.|\?|$)",
+    r"(^|/|_|-)(logo|icon|sprite|avatar|banner|badge|watermark|placeholder|blank|spacer|favicon|thumb_blank|no-image|nophoto|alien|emoji|clipart|cartoon|disney|anime|movie|wallpaper|meme|accredited|business|bbb|chromedata)(/|_|-|\.|\?|$)",
     re.I,
 )
 BLOCKED_IMAGE_HOSTS = (
@@ -597,7 +597,7 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
     soup = BeautifulSoup(html_text, "html.parser")
     title_tag = soup.title.get_text(" ", strip=True) if soup.title else ""
     markers = [
-        tok for tok in ("login", "sign in", "captcha", "cloudflare", "vin", "47458198")
+        tok for tok in ("login", "sign in", "captcha", "cloudflare", "vin", "47457408")
         if tok in html_text.lower()
     ]
     print(f"[iaai-parse] url={base_url} title={title_tag[:80]!r} markers={markers}", flush=True)
@@ -734,6 +734,14 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
 
     page_text = soup.get_text(" ", strip=True)
     if not vin:
+        vin_lbl_match = re.search(r"VIN\s*(?:\([^)]*\))?\s*[:#]?\s*([A-HJ-NPR-Z0-9*]{11,17})", page_text, re.I)
+        if vin_lbl_match:
+            f_vin, m_vin = _extract_vin_from_text(vin_lbl_match.group(1))
+            if f_vin:
+                vin = f_vin
+            elif m_vin and not masked_vin:
+                masked_vin = m_vin
+    if not vin:
         f_vin, m_vin = _extract_vin_from_text(page_text)
         if f_vin:
             vin = f_vin
@@ -765,31 +773,33 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
         m_img = soup.find("meta", property=meta_prop) or soup.find("meta", attrs={"name": meta_prop})
         if m_img and m_img.get("content"):
             norm_m = _normalize_photo_candidate(str(m_img["content"]).strip(), base_url)
-            if norm_m and re.search(r"iaai|vis\.|copart|cs\.|vehicle|lot", norm_m, re.I):
+            if norm_m:
                 hd = _best_image_url(norm_m)
                 if hd not in images:
                     images.append(hd)
 
     for img in soup.find_all("img"):
         candidates_attr: list[str] = []
-        for attr in ("data-src", "data-lazy-src", "data-original", "src"):
+        for attr in ("data-src", "data-lazy-src", "data-original", "data-full", "src"):
             val = img.get(attr)
             if val:
                 candidates_attr.append(str(val).strip())
         for srcset_attr in ("data-srcset", "srcset"):
             sval = img.get(srcset_attr)
             if sval:
-                first_part = str(sval).split(",")[0].strip().split(" ")[0].strip()
-                if first_part:
-                    candidates_attr.append(first_part)
+                for part in str(sval).split(","):
+                    cand_u = part.strip().split(" ")[0].strip()
+                    if cand_u:
+                        candidates_attr.append(cand_u)
         for val in candidates_attr:
             norm = _normalize_photo_candidate(val, base_url)
-            if norm and re.search(r"iaai|vis\.|copart|cs\.|vehicle|lot", norm, re.I):
-                hd = _best_image_url(norm)
-                if hd not in images:
-                    images.append(hd)
-                if len(images) >= 14:
-                    break
+            if not norm:
+                continue
+            hd = _best_image_url(norm)
+            if hd not in images:
+                images.append(hd)
+            if len(images) >= 14:
+                break
         if len(images) >= 14:
             break
 
