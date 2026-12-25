@@ -70,7 +70,7 @@ STATE_NAME_TO_CODE = {
 }
 
 BAD_URL_PATTERNS = re.compile(
-    r"(^|/|_|-)(logo|icon|sprite|avatar|banner|badge|watermark|placeholder|blank|spacer|favicon|thumb_blank|no-image|nophoto|alien|emoji|clipart|cartoon|disney|anime|movie|wallpaper|meme)(/|_|-|\.|\?|$)",
+    r"(^|/|_|-)(logo|icon|sprite|avatar|banner|badge|watermark|placeholder|blank|spacer|favicon|thumb_blank|no-image|nophoto|alien|emoji|clipart|cartoon|disney|anime|movie|wallpaper|meme|accredited|business|bbb)(/|_|-|\.|\?|$)",
     re.I,
 )
 BLOCKED_IMAGE_HOSTS = (
@@ -78,7 +78,7 @@ BLOCKED_IMAGE_HOSTS = (
     "vecteezy.com", "pinterest.com", "pinimg.com", "pixabay.com", "clipart-library.com",
     "nicepng.com", "stickpng.com", "simpsonswiki.com", "emojiterra.com", "yaytext.com",
     "pngimg.com", "vectorkhazana.com", "tiktok.com", "instagram.com", "facebook.com",
-    "fandom.com", "wikia.com",
+    "fandom.com", "wikia.com", "bbb.org",
 )
 VIN_RE = re.compile(r"^[A-HJ-NPR-Z0-9]{17}$", re.I)
 VIN_IN_TEXT_RE = re.compile(r"\b[A-HJ-NPR-Z0-9]{17}\b")
@@ -765,7 +765,7 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
         m_img = soup.find("meta", property=meta_prop) or soup.find("meta", attrs={"name": meta_prop})
         if m_img and m_img.get("content"):
             norm_m = _normalize_photo_candidate(str(m_img["content"]).strip(), base_url)
-            if norm_m:
+            if norm_m and re.search(r"iaai|vis\.|copart|cs\.|vehicle|lot", norm_m, re.I):
                 hd = _best_image_url(norm_m)
                 if hd not in images:
                     images.append(hd)
@@ -776,7 +776,7 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
             if not val:
                 continue
             norm = _normalize_photo_candidate(str(val).strip(), base_url)
-            if norm and re.search(r"iaai|vis\.|images\.|vehicle|lot|photo|img|cdn", norm, re.I):
+            if norm and re.search(r"iaai|vis\.|copart|cs\.|vehicle|lot", norm, re.I):
                 hd = _best_image_url(norm)
                 if hd not in images:
                     images.append(hd)
@@ -784,20 +784,6 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
                     break
         if len(images) >= 14:
             break
-
-    if not images:
-        for raw_match in re.findall(
-            r"https?://[^\s\"'<>\\&]+?\.(?:jpg|jpeg|png|webp)(?:\?[^\s\"'<>\\&]*)?",
-            html_text,
-            re.I,
-        ):
-            norm = _normalize_photo_candidate(unquote(raw_match.replace("\\/", "/")), base_url)
-            if norm:
-                hd = _best_image_url(norm)
-                if hd not in images:
-                    images.append(hd)
-            if len(images) >= 14:
-                break
 
     title = " ".join(x for x in (str(year or ""), make, model) if x).upper().strip() or h1_text.upper().strip()
     if is_not_found_view and not any([vin, masked_vin, make, model, bid, acv]):
@@ -1157,7 +1143,7 @@ async def _search_vin_images(vin: str, extra_query: str = "") -> list[str]:
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.9",
     }
-    queries = [f'"{clean_vin}"', f'"{clean_vin}" copart OR iaai OR vehicle']
+    queries = [f'"{clean_vin}" copart OR iaai', f'"{clean_vin}"']
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(6.5, connect=3.0), follow_redirects=True) as client:
             for q_str in queries:
@@ -1179,6 +1165,8 @@ async def _search_vin_images(vin: str, extra_query: str = "") -> list[str]:
                         unescaped = unquote(raw_match.replace("\\/", "/"))
                         norm = _normalize_photo_candidate(unescaped, referer)
                         if not norm:
+                            continue
+                        if not re.search(r"iaai|vis\.|copart|cs\.|vehicle|lot|auto|car|truck", norm, re.I):
                             continue
                         if norm not in found:
                             found.append(norm)
