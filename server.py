@@ -771,11 +771,19 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
                     images.append(hd)
 
     for img in soup.find_all("img"):
+        candidates_attr: list[str] = []
         for attr in ("data-src", "data-lazy-src", "data-original", "src"):
             val = img.get(attr)
-            if not val:
-                continue
-            norm = _normalize_photo_candidate(str(val).strip(), base_url)
+            if val:
+                candidates_attr.append(str(val).strip())
+        for srcset_attr in ("data-srcset", "srcset"):
+            sval = img.get(srcset_attr)
+            if sval:
+                first_part = str(sval).split(",")[0].strip().split(" ")[0].strip()
+                if first_part:
+                    candidates_attr.append(first_part)
+        for val in candidates_attr:
+            norm = _normalize_photo_candidate(val, base_url)
             if norm and re.search(r"iaai|vis\.|copart|cs\.|vehicle|lot", norm, re.I):
                 hd = _best_image_url(norm)
                 if hd not in images:
@@ -1133,50 +1141,6 @@ async def _decode_vin_nhtsa(client: httpx.AsyncClient, vin: str) -> dict[str, An
     return decoded
 
 
-async def _search_vin_images(vin: str, extra_query: str = "") -> list[str]:
-    clean_vin = (vin or "").strip().upper()
-    if not VIN_RE.fullmatch(clean_vin):
-        return []
-    found: list[str] = []
-    headers = {
-        "User-Agent": UA,
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-        "Accept-Language": "en-US,en;q=0.9",
-    }
-    queries = [f'"{clean_vin}" copart OR iaai', f'"{clean_vin}"']
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(6.5, connect=3.0), follow_redirects=True) as client:
-            for q_str in queries:
-                for search_url, referer in (
-                    (f"https://www.bing.com/images/search?q={quote(q_str)}&form=HDRSC2", "https://www.bing.com/"),
-                    (f"https://html.duckduckgo.com/html/?q={quote(q_str)}", "https://html.duckduckgo.com/"),
-                ):
-                    try:
-                        r = await client.get(search_url, headers={**headers, "Referer": referer})
-                    except httpx.HTTPError:
-                        continue
-                    if r.status_code != 200 or not r.text:
-                        continue
-                    for raw_match in re.findall(
-                        r"https?://[^\s\"'<>\\&]+?\.(?:jpg|jpeg|png|webp)(?:\?[^\s\"'<>\\&]*)?",
-                        r.text,
-                        re.I,
-                    ):
-                        unescaped = unquote(raw_match.replace("\\/", "/"))
-                        norm = _normalize_photo_candidate(unescaped, referer)
-                        if not norm:
-                            continue
-                        if not re.search(r"iaai|vis\.|copart|cs\.|vehicle|lot|auto|car|truck", norm, re.I):
-                            continue
-                        if norm not in found:
-                            found.append(norm)
-                        if len(found) >= 12:
-                            return found
-    except Exception:
-        pass
-    return found
-
-
 @app.get("/health")
 async def health() -> dict[str, str]:
     return {"status": "ok"}
@@ -1187,14 +1151,7 @@ async def vin_photos(vin: str, q: str = "") -> dict[str, Any]:
     clean_vin = (vin or "").strip().upper()
     if not VIN_RE.fullmatch(clean_vin):
         raise HTTPException(status_code=400, detail="bad vin")
-    clean_q = (q or "").strip()[:80]
-    cache_key = f"VIN_PHOTOS:{clean_vin}:{clean_q.lower()}"
-    cached = _cache_get(cache_key)
-    if isinstance(cached, list):
-        return {"vin": clean_vin, "images": cached}
-    images = await _search_vin_images(clean_vin, clean_q)
-    _cache_put(cache_key, images)
-    return {"vin": clean_vin, "images": images}
+    return {"vin": clean_vin, "images": []}
 
 
 @app.get("/api/proxy-image")
