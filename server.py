@@ -55,6 +55,8 @@ IAAI_USER = os.getenv("IAAI_USER", "").strip()
 IAAI_PASSWORD = os.getenv("IAAI_PASSWORD", "").strip()
 IAAI_LOGIN_URL = os.getenv("IAAI_LOGIN_URL", "https://iaai24.com/Account/Login").strip()
 SCRAPER_API_KEY = os.getenv("SCRAPER_API_KEY", "").strip()
+SCRAPER_API_RENDER = os.getenv("SCRAPER_API_RENDER", "false").strip().lower() in ("1", "true", "yes")
+SCRAPER_API_PREMIUM = os.getenv("SCRAPER_API_PREMIUM", "false").strip().lower() in ("1", "true", "yes")
 HISTORY_API_URL = os.getenv("AUCTION_HISTORY_API_URL", "").strip()
 HISTORY_API_KEY = os.getenv("AUCTION_HISTORY_API_KEY", "").strip()
 
@@ -520,7 +522,7 @@ def _parse_html_lot(html: str, base: dict[str, str], source_url: str) -> dict[st
     }
 
 
-async def _fetch_html(client: httpx.AsyncClient, url: str) -> tuple[str, str]:
+async def _fetch_html(client: httpx.AsyncClient, url: str) -> tuple[str, str, dict[str, Any]]:
     headers = {
         "User-Agent": UA,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -530,9 +532,15 @@ async def _fetch_html(client: httpx.AsyncClient, url: str) -> tuple[str, str]:
     if cookie:
         headers["Cookie"] = cookie
 
+    diag: dict[str, Any] = {
+        "direct_status": None,
+        "scraper_status": None,
+        "scraper_blocked": False,
+    }
     reason = "no_data"
     try:
         resp = await client.get(url, headers=headers, follow_redirects=True, timeout=12.0)
+        diag["direct_status"] = resp.status_code
         if resp.status_code == 200 and len(resp.text) > 500:
             if _is_auth_or_block_html(resp.text, str(resp.url)):
                 if "iaai" in url.lower() and IAAI_USER and IAAI_PASSWORD:
@@ -544,29 +552,44 @@ async def _fetch_html(client: httpx.AsyncClient, url: str) -> tuple[str, str]:
                             follow_redirects=True,
                             timeout=12.0,
                         )
+                        diag["direct_status"] = retry_resp.status_code
                         if retry_resp.status_code == 200 and not _is_auth_or_block_html(retry_resp.text, str(retry_resp.url)):
-                            return retry_resp.text, ""
+                            return retry_resp.text, "", diag
                 reason = "blocked"
             else:
-                return resp.text, ""
+                return resp.text, "", diag
         else:
             reason = "blocked" if resp.status_code in (401, 403, 429, 503) else f"http_{resp.status_code}"
     except httpx.HTTPError:
         reason = "network_error"
 
     if SCRAPER_API_KEY:
+        params: dict[str, str] = {
+            "api_key": SCRAPER_API_KEY,
+            "url": url,
+            "country_code": "us",
+        }
+        if SCRAPER_API_RENDER:
+            params["render"] = "true"
+        if SCRAPER_API_PREMIUM:
+            params["premium"] = "true"
+        timeout = 35.0 if SCRAPER_API_RENDER else 20.0
         try:
-            resp = await client.get(
-                "https://api.scraperapi.com/",
-                params={"api_key": SCRAPER_API_KEY, "url": url},
-                timeout=20.0,
-            )
-            if resp.status_code == 200 and len(resp.text) > 500 and not _is_auth_or_block_html(resp.text, url):
-                return resp.text, ""
+            resp = await client.get("https://api.scraperapi.com/", params=params, timeout=timeout)
+            diag["scraper_status"] = resp.status_code
+            if resp.status_code == 200 and len(resp.text) > 500:
+                if _is_auth_or_block_html(resp.text, url):
+                    diag["scraper_blocked"] = True
+                    reason = "blocked"
+                else:
+                    return resp.text, "", diag
+            elif resp.status_code in (401, 403, 429, 503):
+                diag["scraper_blocked"] = True
+                reason = "blocked"
         except httpx.HTTPError:
-            pass
+            diag["scraper_status"] = "timeout_or_error"
 
-    return "", reason
+    return "", reason, diag
 
 
 @app.get("/health")
@@ -587,7 +610,7 @@ async def scan_lot(req: ScanRequest) -> dict[str, Any]:
             hist["message"] = "Дані та фото лоту підтягнуто." if hist.get("images") else "Дані лоту підтягнуто."
             return hist
 
-        html, reason = await _fetch_html(client, url)
+        html, reason, diag = await _fetch_html(client, url)
         if html:
             parsed = _parse_html_lot(html, base, url)
         else:
@@ -628,7 +651,10 @@ async def scan_lot(req: ScanRequest) -> dict[str, Any]:
             "history_api_configured": bool(HISTORY_API_URL),
             "cookie_configured": bool(IAAI_COOKIE or _SESSION_COOKIE_CACHE.get("cookie")),
             "scraper_api_configured": bool(SCRAPER_API_KEY),
+            "scraper_render": SCRAPER_API_RENDER,
+            "scraper_premium": SCRAPER_API_PREMIUM,
             "html_reason": reason,
+            **diag,
         }
         if parsed.get("images"):
             parsed["message"] = "Дані та фото лоту підтягнуто."
@@ -662,7 +688,7 @@ async def lot_media(
         ):
             if not candidate_url:
                 continue
-            html, reason = await _fetch_html(client, candidate_url)
+            html, reason, _ = await _fetch_html(client, candidate_url)
             if html and reason != "blocked":
                 imgs = _extract_images_from_html(html, candidate_url)
                 if imgs:
