@@ -78,7 +78,11 @@ BLOCKED_IMAGE_HOSTS = (
     "vecteezy.com", "pinterest.com", "pinimg.com", "pixabay.com", "clipart-library.com",
     "nicepng.com", "stickpng.com", "simpsonswiki.com", "emojiterra.com", "yaytext.com",
     "pngimg.com", "vectorkhazana.com", "tiktok.com", "instagram.com", "facebook.com",
-    "fandom.com", "wikia.com", "bbb.org",
+    "fandom.com", "wikia.com", "bbb.org", "imdb.com", "gettyimages.com", "shutterstock.com",
+)
+AUCTION_IMAGE_HINTS = re.compile(
+    r"(iaai|copart|vis\.|cs\.|bid\.cars|stat\.vin|poctra|autoastat|auction|vehicle|lot|car|img|photo|image)",
+    re.I,
 )
 VIN_RE = re.compile(r"^[A-HJ-NPR-Z0-9]{17}$", re.I)
 VIN_IN_TEXT_RE = re.compile(r"\b[A-HJ-NPR-Z0-9]{17}\b")
@@ -107,7 +111,7 @@ CACHE_TTL = 900
 NOT_FOUND_TTL = 60
 VIN_DECODE_TTL = 86400
 CACHE_MAX = 256
-SCAN_BUDGET_SEC = 18.0
+SCAN_BUDGET_SEC = 20.0
 
 
 def _cache_get(key: str) -> Any:
@@ -350,7 +354,7 @@ def _is_valid_image_url(raw: str) -> bool:
 def _normalize_photo_candidate(raw: Any, base_url: str) -> str:
     if not isinstance(raw, str):
         return ""
-    s = raw.strip()
+    s = unquote(raw).strip()
     if not s or s.startswith("data:image/"):
         return ""
     if s.startswith("//"):
@@ -595,13 +599,6 @@ def _parse_iaai_html(html_text: str, base_url: str, lot_number: str = "", is_arc
     is_not_found_view = "DETAILSNOTFOUNDVIEW" in upper_html or "VEHICLE NOT FOUND" in upper_html
 
     soup = BeautifulSoup(html_text, "html.parser")
-    title_tag = soup.title.get_text(" ", strip=True) if soup.title else ""
-    markers = [
-        tok for tok in ("login", "sign in", "captcha", "cloudflare", "vin", "47457408")
-        if tok in html_text.lower()
-    ]
-    print(f"[iaai-parse] url={base_url} title={title_tag[:80]!r} markers={markers}", flush=True)
-
     blobs = _extract_json_blobs(soup)
     kv = _extract_label_value_pairs(soup)
 
@@ -958,13 +955,12 @@ async def _fetch_iaai(
                     use_iaai_auth=use_auth,
                 )
                 last_status = r_render.status_code
-                print(f"[iaai] url={target_url} render=1 status={r_render.status_code} len={len(r_render.text or '')}", flush=True)
                 if r_render.status_code == 200:
                     parsed_data = _parse_iaai_html(r_render.text, target_url, lot_number, is_archive=is_arch)
                     if parsed_data:
                         return parsed_data, ""
-            except httpx.HTTPError as exc:
-                print(f"[iaai] url={target_url} render=1 err={type(exc).__name__}", flush=True)
+            except httpx.HTTPError:
+                pass
             continue
 
         resp = None
@@ -978,9 +974,8 @@ async def _fetch_iaai(
                 use_iaai_auth=use_auth,
             )
             last_status = resp.status_code
-            print(f"[iaai] url={target_url} render=0 status={resp.status_code} len={len(resp.text or '')}", flush=True)
-        except httpx.HTTPError as exc:
-            print(f"[iaai] url={target_url} render=0 err={type(exc).__name__}", flush=True)
+        except httpx.HTTPError:
+            pass
 
         if resp is not None and resp.status_code == 200:
             parsed_data = _parse_iaai_html(resp.text, target_url, lot_number, is_archive=is_arch)
@@ -999,13 +994,12 @@ async def _fetch_iaai(
                     use_iaai_auth=use_auth,
                 )
                 last_status = r_render.status_code
-                print(f"[iaai] url={target_url} render=1 status={r_render.status_code} len={len(r_render.text or '')}", flush=True)
                 if r_render.status_code == 200:
                     parsed_data = _parse_iaai_html(r_render.text, target_url, lot_number, is_archive=is_arch)
                     if parsed_data:
                         return parsed_data, ""
-            except httpx.HTTPError as exc:
-                print(f"[iaai] url={target_url} render=1 err={type(exc).__name__}", flush=True)
+            except httpx.HTTPError:
+                pass
 
     archive_data = await _fetch_iaai_archive_snippets(client, lot_number, deadline)
     if archive_data:
@@ -1112,6 +1106,68 @@ async def _fetch_auction_history(
     }
 
 
+async def _fetch_fallback_lot_media(
+    client: httpx.AsyncClient,
+    lot_number: str,
+    vin: str,
+    query_hint: str,
+    deadline: float,
+) -> dict[str, Any]:
+    """Резервний збір фото і VIN з публічних архівів/видачі по лоту або VIN."""
+    found_vin = vin if VIN_RE.fullmatch(vin or "") else ""
+    images: list[str] = []
+
+    queries = []
+    if found_vin:
+        queries.append(f'"{found_vin}" (copart OR iaai OR auction OR photo)')
+    if lot_number:
+        queries.append(f'"{lot_number}" (copart OR iaai) (img OR photo OR jpg)')
+    if query_hint:
+        queries.append(f'{query_hint} (copart OR iaai) {lot_number or found_vin}'.strip())
+
+    for q in queries[:2]:
+        if time.monotonic() >= deadline - 1.5:
+            break
+        for engine_url in (
+            f"https://www.bing.com/images/async?q={quote(q)}&first=1&count=20",
+            f"https://html.duckduckgo.com/html/?q={quote(q)}",
+        ):
+            rem = deadline - time.monotonic()
+            if rem < 1.5:
+                break
+            try:
+                r = await client.get(
+                    engine_url,
+                    headers={"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9"},
+                    timeout=min(4.0, rem),
+                )
+                if r.status_code != 200 or not r.text:
+                    continue
+                if not found_vin:
+                    m_vin = VIN_IN_TEXT_RE.search(r.text.upper())
+                    if m_vin:
+                        found_vin = m_vin.group(0)
+                for m in re.finditer(r"(?:murl|src|data-src)=[&quot;\"']?(https?://[^&quot;\"'\s<>]+)", r.text, re.I):
+                    cand = _normalize_photo_candidate(m.group(1), "https://www.iaai.com/")
+                    if not cand:
+                        continue
+                    if not AUCTION_IMAGE_HINTS.search(cand):
+                        continue
+                    hd = _best_image_url(cand)
+                    if hd not in images:
+                        images.append(hd)
+                    if len(images) >= 10:
+                        break
+                if len(images) >= 10:
+                    break
+            except httpx.HTTPError:
+                continue
+        if len(images) >= 10:
+            break
+
+    return {"vin": found_vin, "images": images[:10]}
+
+
 async def _decode_vin_nhtsa(client: httpx.AsyncClient, vin: str) -> dict[str, Any]:
     clean_vin = (vin or "").strip().upper()
     if not VIN_RE.fullmatch(clean_vin):
@@ -1156,12 +1212,15 @@ async def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.get("/api/vin-photos")
-async def vin_photos(vin: str, q: str = "") -> dict[str, Any]:
+@app.get("/api/lot-media")
+async def lot_media(lot: str = "", vin: str = "", q: str = "") -> dict[str, Any]:
     clean_vin = (vin or "").strip().upper()
-    if not VIN_RE.fullmatch(clean_vin):
-        raise HTTPException(status_code=400, detail="bad vin")
-    return {"vin": clean_vin, "images": []}
+    if clean_vin and not VIN_RE.fullmatch(clean_vin):
+        clean_vin = ""
+    deadline = time.monotonic() + 8.0
+    async with _client(total_timeout=8.5) as client:
+        media = await _fetch_fallback_lot_media(client, lot.strip(), clean_vin, q.strip(), deadline)
+    return {"lot": lot.strip(), "vin": media["vin"], "images": media["images"]}
 
 
 @app.get("/api/proxy-image")
@@ -1254,11 +1313,39 @@ async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
                 else:
                     fetched, reason = await _fetch_iaai(client, url, base["lot_number"], deadline=deadline)
 
-                if not fetched and time.monotonic() < deadline - 1.5:
+                if not fetched and time.monotonic() < deadline - 2.0:
                     hist = await _fetch_auction_history(client, base["auction"], base["lot_number"])
                     if hist:
                         fetched = hist
                         reason = ""
+
+                cur_vin = str((fetched or {}).get("vin") or "").strip().upper()
+                cur_imgs = list((fetched or {}).get("images") or [])
+                if (not VIN_RE.fullmatch(cur_vin) or not cur_imgs) and time.monotonic() < deadline - 2.5:
+                    fallback = await _fetch_fallback_lot_media(
+                        client,
+                        base["lot_number"],
+                        cur_vin,
+                        str((fetched or {}).get("title") or base["title"] or ""),
+                        deadline,
+                    )
+                    if not fetched and (fallback["vin"] or fallback["images"]):
+                        fetched = {
+                            "auction": base["auction"],
+                            "lot_number": base["lot_number"],
+                            "title": base["title"] or f"{base['auction']} #{base['lot_number']}",
+                            "vin": fallback["vin"],
+                            "images": fallback["images"],
+                            "image_url": fallback["images"][0] if fallback["images"] else "",
+                            "found_in_archive": True,
+                        }
+                        reason = ""
+                    elif fetched:
+                        if not VIN_RE.fullmatch(cur_vin) and fallback["vin"]:
+                            fetched["vin"] = fallback["vin"]
+                        if not cur_imgs and fallback["images"]:
+                            fetched["images"] = fallback["images"]
+                            fetched["image_url"] = fallback["images"][0]
 
                 if fetched and VIN_RE.fullmatch(str(fetched.get("vin") or "").upper()):
                     if not fetched.get("make") or not fetched.get("model") or not fetched.get("volume"):
