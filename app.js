@@ -110,29 +110,37 @@
     return n > 20 ? Math.round(n / 100) / 10 : n;
   }
 
+  function extractImagesFromPayload(raw, src) {
+    const candidates = [
+      raw?.images,
+      raw?.photos,
+      raw?.photo_urls,
+      src?.images,
+      src?.photos,
+      src?.photo_urls,
+      raw?.lot?.images,
+      raw?.data?.images,
+      raw?.result?.images,
+    ];
+    for (const arr of candidates) {
+      if (Array.isArray(arr) && arr.length) return arr;
+    }
+    const single = src?.imageUrl || src?.image_url || raw?.imageUrl || raw?.image_url || "";
+    return single ? [single] : [];
+  }
+
   function normalizeLotPayload(raw) {
     if (!raw || typeof raw !== "object") return {};
     const info = raw.info && typeof raw.info === "object" ? raw.info : null;
     const shipping = raw.shipping && typeof raw.shipping === "object" ? raw.shipping : null;
     const src = info || raw.lot || raw.data || raw.result || raw;
 
-    const images = Array.isArray(raw.images)
-      ? raw.images
-      : Array.isArray(src.images)
-        ? src.images
-        : Array.isArray(src.photos)
-          ? src.photos
-          : Array.isArray(src.photo_urls)
-            ? src.photo_urls
-            : [];
-
+    const images = extractImagesFromPayload(raw, src);
     const bidCandidate = parseNumber(
-      src.finalBid ?? src.price ?? raw.bid ?? src.bid ?? raw.price ?? src.current_bid ?? src.high_bid ?? src.buy_it_now
+      src.finalBid ?? src.price ?? raw.bid ?? raw.bid ?? raw.price ?? src.current_bid ?? src.high_bid ?? src.buy_it_now
     );
-
     const rawVin = String(src.vin || raw.vin || src.vin_code || "").trim().toUpperCase();
     const cleanVin = isVin(rawVin) ? rawVin : "";
-
     const shippingCost = shipping ? parseNumber(shipping.cost ?? shipping.delivery_cost) : 0;
     const port = shipping?.port ? String(shipping.port).trim() : "";
 
@@ -703,14 +711,13 @@
 
       let rawVin = String(data.vin || (els.vinInput?.value || "")).trim().toUpperCase();
       if (!isVin(rawVin)) rawVin = "";
-      if ((!rawVin || !Array.isArray(data.images) || !data.images.length) && LOT_MEDIA_API_URL) {
+      if ((!Array.isArray(data.images) || !data.images.length) && LOT_MEDIA_API_URL) {
         const media = await fetchLotMedia(data.lot_number, rawVin, data.title);
         if (token !== scanToken) return;
-        if (media) {
-          if ((!Array.isArray(data.images) || !data.images.length) && Array.isArray(media.images) && media.images.length) {
-            data.images = media.images;
-            data.image_url = media.images[0];
-          }
+        const mediaImages = extractImagesFromPayload(media, media);
+        if (mediaImages.length) {
+          data.images = mediaImages;
+          data.image_url = mediaImages[0];
           applyLot(data, false, token);
         }
       }
@@ -732,10 +739,13 @@
           notes.push(vinHint);
         }
       }
+      if (!hasRenderedPhotos && input.kind === "url") {
+        notes.push("Сервер не повернув масив фото (images порожній).");
+      }
       recalculate();
       const uniqueNotes = [...new Set(notes.filter(Boolean))];
       const isBlockedWithoutData = hadRemoteResponse && !remoteParsedOk && remoteReason === "blocked" && !decoded;
-      setStatus(uniqueNotes.join(" "), isBlockedWithoutData);
+      setStatus(uniqueNotes.join(" "), isBlockedWithoutData || !hasRenderedPhotos);
     } finally {
       if (token === scanToken && els.scanLotBtn) els.scanLotBtn.disabled = false;
     }
