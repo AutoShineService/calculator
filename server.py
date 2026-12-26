@@ -237,6 +237,17 @@ def _extract_images_from_html(html: str, base_url: str) -> list[str]:
     return found
 
 
+def _is_auth_or_block_html(html: str, final_url: str = "") -> bool:
+    low_url = (final_url or "").lower()
+    if any(k in low_url for k in ("login", "signin", "sign-in", "auth", "challenge")):
+        return True
+    title_m = re.search(r"<title[^>]*>([^<]+)</title>", html, re.I)
+    title = (title_m.group(1) if title_m else "").lower()
+    if any(k in title for k in ("sign in", "log in", "login", "just a moment", "access denied", "captcha")):
+        return True
+    return False
+
+
 async def _fetch_auction_history(
     client: httpx.AsyncClient,
     auction: str,
@@ -271,7 +282,12 @@ async def _fetch_auction_history(
 
     if not isinstance(payload, dict) and url:
         try:
-            resp = await client.post(HISTORY_API_URL, json={"url": url, "lot": lot_number, "vin": vin}, headers=headers, timeout=6.0)
+            resp = await client.post(
+                HISTORY_API_URL,
+                json={"url": url, "lot": lot_number, "vin": vin},
+                headers=headers,
+                timeout=6.0,
+            )
             if resp.status_code == 200:
                 payload = resp.json()
         except (httpx.HTTPError, ValueError):
@@ -295,10 +311,16 @@ async def _fetch_auction_history(
     make = str(data.get("make") or "").strip()
     model = str(data.get("model") or "").strip()
     fuel_raw = str(data.get("fuelType") or data.get("fuel") or data.get("fuel_type") or "").strip()
-    vol_raw = data.get("engineVolume") if data.get("engineVolume") is not None else (data.get("engine") or data.get("displacement") or "")
+    vol_raw = (
+        data.get("engineVolume")
+        if data.get("engineVolume") is not None
+        else (data.get("engine") or data.get("displacement") or "")
+    )
     volume = _parse_volume(f"{vol_raw}cc" if str(vol_raw).isdigit() and int(vol_raw) > 20 else str(vol_raw))
     state = _extract_state_from_text(str(data.get("locationState") or data.get("state") or data.get("location") or ""))
-    bid = _parse_price(data.get("finalBid") or data.get("price") or data.get("sold_price") or data.get("final_bid") or data.get("bid"))
+    bid = _parse_price(
+        data.get("finalBid") or data.get("price") or data.get("sold_price") or data.get("final_bid") or data.get("bid")
+    )
     acv = _parse_price(data.get("acv") or data.get("actual_cash_value"))
     doc_type = str(data.get("title") or data.get("titleType") or data.get("title_doc") or data.get("doc_type") or "").strip()
     seller = str(data.get("seller") or "").strip()
@@ -431,11 +453,16 @@ async def _fetch_html(client: httpx.AsyncClient, url: str) -> tuple[str, str]:
     if IAAI_COOKIE and "iaai" in url.lower():
         headers["Cookie"] = IAAI_COOKIE
 
+    reason = "no_data"
     try:
         resp = await client.get(url, headers=headers, follow_redirects=True, timeout=12.0)
         if resp.status_code == 200 and len(resp.text) > 500:
-            return resp.text, ""
-        reason = "blocked" if resp.status_code in (401, 403, 429, 503) else f"http_{resp.status_code}"
+            if _is_auth_or_block_html(resp.text, str(resp.url)):
+                reason = "blocked"
+            else:
+                return resp.text, ""
+        else:
+            reason = "blocked" if resp.status_code in (401, 403, 429, 503) else f"http_{resp.status_code}"
     except httpx.HTTPError:
         reason = "network_error"
 
@@ -446,7 +473,7 @@ async def _fetch_html(client: httpx.AsyncClient, url: str) -> tuple[str, str]:
                 params={"api_key": SCRAPER_API_KEY, "url": url},
                 timeout=20.0,
             )
-            if resp.status_code == 200 and len(resp.text) > 500:
+            if resp.status_code == 200 and len(resp.text) > 500 and not _is_auth_or_block_html(resp.text, url):
                 return resp.text, ""
         except httpx.HTTPError:
             pass
@@ -469,45 +496,50 @@ async def scan_lot(req: ScanRequest) -> dict[str, Any]:
         if hist and (hist.get("images") or hist.get("vin")):
             hist["parsed_ok"] = True
             hist["reason"] = ""
-            hist["message"] = "Дані лоту підтягнуто."
+            hist["message"] = "Дані та фото лоту підтягнуто." if hist.get("images") else "Дані лоту підтягнуто."
             return hist
 
         html, reason = await _fetch_html(client, url)
-        parsed = _parse_html_lot(html, base, url) if html else {
-            "auction": base["auction"],
-            "lot_number": base["lot_number"],
-            "title": base["title"],
-            "year": int(base["year"]) if base["year"] else None,
-            "make": base["make"],
-            "model": base["model"],
-            "vin": "",
-            "engine": "gasoline",
-            "fuel_raw": "",
-            "volume": 0.0,
-            "state": base["state"],
-            "region": base["region"],
-            "bid": 0.0,
-            "acv": 0.0,
-            "delivery_cost": 0.0,
-            "sale_status": "",
-            "doc_type": "",
-            "seller": "",
-            "image_url": "",
-            "images": [],
-            "details": [],
-            "found_in_archive": False,
-        }
+        if html:
+            parsed = _parse_html_lot(html, base, url)
+        else:
+            parsed = {
+                "auction": base["auction"],
+                "lot_number": base["lot_number"],
+                "title": base["title"],
+                "year": int(base["year"]) if base["year"] else None,
+                "make": base["make"],
+                "model": base["model"],
+                "vin": "",
+                "engine": "gasoline",
+                "fuel_raw": "",
+                "volume": 0.0,
+                "state": base["state"],
+                "region": base["region"],
+                "bid": 0.0,
+                "acv": 0.0,
+                "delivery_cost": 0.0,
+                "sale_status": "",
+                "doc_type": "",
+                "seller": "",
+                "image_url": "",
+                "images": [],
+                "details": [],
+                "found_in_archive": False,
+            }
 
         if hist:
             for k, v in hist.items():
-                if v and (not parsed.get(k) or k in ("delivery_cost", "details")):
+                if v:
                     parsed[k] = v
 
-        has_useful = bool(parsed.get("vin") or parsed.get("images") or parsed.get("bid"))
-        parsed["parsed_ok"] = has_useful
-        parsed["reason"] = "" if has_useful else (reason or "no_data")
+        has_useful = bool(parsed.get("vin") or parsed.get("images") or parsed.get("bid") or base.get("title"))
+        parsed["parsed_ok"] = bool(parsed.get("vin") or parsed.get("images") or parsed.get("bid"))
+        parsed["reason"] = "" if parsed["parsed_ok"] else (reason or "no_data")
         if parsed.get("images"):
             parsed["message"] = "Дані та фото лоту підтягнуто."
+        elif reason == "blocked":
+            parsed["message"] = "Аукціон вимагає вхід або заблокував запит — перевірте дані вручну."
         elif has_useful:
             parsed["message"] = "Дані лоту підтягнуто, але аукціон не повернув фото."
         else:
@@ -536,8 +568,8 @@ async def lot_media(
         ):
             if not candidate_url:
                 continue
-            html, _ = await _fetch_html(client, candidate_url)
-            if html:
+            html, reason = await _fetch_html(client, candidate_url)
+            if html and reason != "blocked":
                 imgs = _extract_images_from_html(html, candidate_url)
                 if imgs:
                     return {"images": imgs, "vin": clean_vin}
