@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from typing import Any
 from urllib.parse import unquote, urljoin, urlparse
 
@@ -50,9 +51,14 @@ STATE_NAMES = {
 
 ALLOWED_ORIGINS_ENV = os.getenv("ALLOWED_ORIGINS", "*")
 IAAI_COOKIE = os.getenv("IAAI_COOKIE", "").strip()
+IAAI_USER = os.getenv("IAAI_USER", "").strip()
+IAAI_PASSWORD = os.getenv("IAAI_PASSWORD", "").strip()
+IAAI_LOGIN_URL = os.getenv("IAAI_LOGIN_URL", "https://iaai24.com/Account/Login").strip()
 SCRAPER_API_KEY = os.getenv("SCRAPER_API_KEY", "").strip()
 HISTORY_API_URL = os.getenv("AUCTION_HISTORY_API_URL", "").strip()
 HISTORY_API_KEY = os.getenv("AUCTION_HISTORY_API_KEY", "").strip()
+
+_SESSION_COOKIE_CACHE: dict[str, Any] = {"cookie": "", "expires_at": 0.0, "last_attempt": 0.0}
 
 app = FastAPI(title=APP_TITLE)
 
@@ -246,6 +252,76 @@ def _is_auth_or_block_html(html: str, final_url: str = "") -> bool:
     if any(k in title for k in ("sign in", "log in", "login", "just a moment", "access denied", "captcha")):
         return True
     return False
+
+
+def _extract_hidden_inputs(html: str) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for m in re.finditer(r"<input\b[^>]*>", html, re.I):
+        tag = m.group(0)
+        type_m = re.search(r'type=["\']?([^"\'\s>]+)', tag, re.I)
+        name_m = re.search(r'name=["\']?([^"\'\s>]+)', tag, re.I)
+        if not name_m:
+            continue
+        input_type = (type_m.group(1) if type_m else "text").lower()
+        if input_type != "hidden":
+            continue
+        val_m = re.search(r'value=["\']([^"\']*)["\']', tag, re.I)
+        fields[name_m.group(1)] = val_m.group(1) if val_m else ""
+    return fields
+
+
+async def _get_iaai_cookie(client: httpx.AsyncClient, force_login: bool = False) -> str:
+    now = time.time()
+    if not force_login and _SESSION_COOKIE_CACHE["cookie"] and now < _SESSION_COOKIE_CACHE["expires_at"]:
+        return str(_SESSION_COOKIE_CACHE["cookie"])
+
+    if IAAI_USER and IAAI_PASSWORD and (force_login or now - float(_SESSION_COOKIE_CACHE["last_attempt"]) > 120):
+        _SESSION_COOKIE_CACHE["last_attempt"] = now
+        login_headers = {
+            "User-Agent": UA,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+        }
+        if IAAI_COOKIE:
+            login_headers["Cookie"] = IAAI_COOKIE
+        try:
+            get_resp = await client.get(IAAI_LOGIN_URL, headers=login_headers, follow_redirects=True, timeout=12.0)
+            payload = _extract_hidden_inputs(get_resp.text)
+            payload.setdefault("Email", IAAI_USER)
+            payload.setdefault("UserName", IAAI_USER)
+            payload.setdefault("Password", IAAI_PASSWORD)
+            action_m = re.search(r'<form[^>]*action=["\']([^"\']+)["\']', get_resp.text, re.I)
+            post_url = urljoin(str(get_resp.url), action_m.group(1)) if action_m else IAAI_LOGIN_URL
+
+            jar_cookies = dict(client.cookies)
+            post_resp = await client.post(
+                post_url,
+                data=payload,
+                headers={**login_headers, "Referer": str(get_resp.url)},
+                follow_redirects=True,
+                timeout=12.0,
+            )
+            merged: dict[str, str] = {}
+            for part in (IAAI_COOKIE or "").split(";"):
+                if "=" in part:
+                    k, v = part.split("=", 1)
+                    merged[k.strip()] = v.strip()
+            merged.update(jar_cookies)
+            merged.update(dict(client.cookies))
+            for hdr_val in post_resp.headers.get_list("set-cookie"):
+                cookie_kv = hdr_val.split(";", 1)[0]
+                if "=" in cookie_kv:
+                    k, v = cookie_kv.split("=", 1)
+                    merged[k.strip()] = v.strip()
+            cookie_str = "; ".join(f"{k}={v}" for k, v in merged.items() if k and v)
+            if cookie_str and not _is_auth_or_block_html(post_resp.text, str(post_resp.url)):
+                _SESSION_COOKIE_CACHE["cookie"] = cookie_str
+                _SESSION_COOKIE_CACHE["expires_at"] = now + 900.0
+                return cookie_str
+        except httpx.HTTPError:
+            pass
+
+    return IAAI_COOKIE
 
 
 async def _fetch_auction_history(
@@ -450,14 +526,26 @@ async def _fetch_html(client: httpx.AsyncClient, url: str) -> tuple[str, str]:
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.9",
     }
-    if IAAI_COOKIE and "iaai" in url.lower():
-        headers["Cookie"] = IAAI_COOKIE
+    cookie = await _get_iaai_cookie(client, force_login=False) if "iaai" in url.lower() else ""
+    if cookie:
+        headers["Cookie"] = cookie
 
     reason = "no_data"
     try:
         resp = await client.get(url, headers=headers, follow_redirects=True, timeout=12.0)
         if resp.status_code == 200 and len(resp.text) > 500:
             if _is_auth_or_block_html(resp.text, str(resp.url)):
+                if "iaai" in url.lower() and IAAI_USER and IAAI_PASSWORD:
+                    fresh_cookie = await _get_iaai_cookie(client, force_login=True)
+                    if fresh_cookie and fresh_cookie != cookie:
+                        retry_resp = await client.get(
+                            url,
+                            headers={**headers, "Cookie": fresh_cookie},
+                            follow_redirects=True,
+                            timeout=12.0,
+                        )
+                        if retry_resp.status_code == 200 and not _is_auth_or_block_html(retry_resp.text, str(retry_resp.url)):
+                            return retry_resp.text, ""
                 reason = "blocked"
             else:
                 return resp.text, ""
@@ -594,8 +682,11 @@ async def proxy_image(url: str = Query(...)) -> Response:
         "Referer": f"{parsed.scheme}://{parsed.netloc}/",
         "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
     }
-    if IAAI_COOKIE and "iaai" in host:
-        headers["Cookie"] = IAAI_COOKIE
+    if "iaai" in host:
+        async with httpx.AsyncClient() as cookie_client:
+            cookie = await _get_iaai_cookie(cookie_client, force_login=False)
+        if cookie:
+            headers["Cookie"] = cookie
 
     async with httpx.AsyncClient() as client:
         try:
