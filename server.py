@@ -624,6 +624,12 @@ async def scan_lot(req: ScanRequest) -> dict[str, Any]:
         has_useful = bool(parsed.get("vin") or parsed.get("images") or parsed.get("bid") or base.get("title"))
         parsed["parsed_ok"] = bool(parsed.get("vin") or parsed.get("images") or parsed.get("bid"))
         parsed["reason"] = "" if parsed["parsed_ok"] else (reason or "no_data")
+        parsed["debug_reason"] = {
+            "history_api_configured": bool(HISTORY_API_URL),
+            "cookie_configured": bool(IAAI_COOKIE or _SESSION_COOKIE_CACHE.get("cookie")),
+            "scraper_api_configured": bool(SCRAPER_API_KEY),
+            "html_reason": reason,
+        }
         if parsed.get("images"):
             parsed["message"] = "Дані та фото лоту підтягнуто."
         elif reason == "blocked":
