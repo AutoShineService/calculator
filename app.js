@@ -5,6 +5,9 @@
   const SCAN_API_URL = RENDER_API_BASE
     ? `${RENDER_API_BASE.replace(/\/+$/, "")}/api/scan-lot`
     : "/api/scan-lot";
+  const LOT_MEDIA_API_URL = RENDER_API_BASE
+    ? `${RENDER_API_BASE.replace(/\/+$/, "")}/api/lot-media`
+    : "/api/lot-media";
   const PROXY_IMG_URL = RENDER_API_BASE
     ? `${RENDER_API_BASE.replace(/\/+$/, "")}/api/proxy-image`
     : "/api/proxy-image";
@@ -44,6 +47,8 @@
   let lastBreakdown = [];
   let scanToken = 0;
   let hasRenderedPhotos = false;
+  let manualPhotosInput = null;
+  let objectUrls = [];
   const known = { volume: false, fuel: false, year: false };
 
   function num(input, fallback = 0) {
@@ -159,14 +164,16 @@
   }
 
   function isValidUrl(u) {
-    return typeof u === "string" && /^https?:\/\//i.test(u.trim());
+    return typeof u === "string" && /^(https?:\/\/|blob:)/i.test(u.trim());
   }
 
   function isLikelyJunkImage(url) {
+    if (/^blob:/i.test(url)) return false;
     return /(bbb|accredited|business|logo|icon|sprite|badge|banner|avatar|favicon|watermark|placeholder|chromedata)/i.test(url);
   }
 
   function toProxiedUrl(url) {
+    if (/^blob:/i.test(url)) return url;
     return `${PROXY_IMG_URL}?url=${encodeURIComponent(url.trim())}`;
   }
 
@@ -175,6 +182,13 @@
     if (cls) node.className = cls;
     if (text !== undefined) node.textContent = text;
     return node;
+  }
+
+  function revokeObjectUrls() {
+    objectUrls.forEach((u) => {
+      try { URL.revokeObjectURL(u); } catch {}
+    });
+    objectUrls = [];
   }
 
   function resetMainPhoto() {
@@ -187,6 +201,10 @@
     const clean = url.trim();
     if (isLikelyJunkImage(clean)) {
       onReady("");
+      return;
+    }
+    if (/^blob:/i.test(clean)) {
+      onReady(clean);
       return;
     }
     const tryUrl = (candidate, allowProxy) => {
@@ -226,9 +244,10 @@
     els.lotPhotoBox.append(img);
   }
 
-  function renderGallery(images, token = scanToken) {
+  function renderGallery(images, token = scanToken, keepLocalUrls = false) {
     const unique = [...new Set((images || []).filter((u) => isValidUrl(u) && !isLikelyJunkImage(u)))].slice(0, 14);
     if (!els.lotThumbs) return;
+    if (!keepLocalUrls) revokeObjectUrls();
     els.lotThumbs.replaceChildren();
     els.lotThumbs.hidden = true;
     resetMainPhoto();
@@ -265,6 +284,46 @@
     });
   }
 
+  function setupManualPhotoUpload() {
+    if (!els.lotGallery || document.getElementById("manualPhotosBtn")) return;
+    const wrap = el("div", "manual-photos-bar");
+    wrap.style.marginTop = "8px";
+    wrap.style.display = "flex";
+    wrap.style.gap = "8px";
+    wrap.style.alignItems = "center";
+
+    const input = document.createElement("input");
+    input.type = "file";
+    input.id = "manualPhotosInput";
+    input.accept = "image/*";
+    input.multiple = true;
+    input.hidden = true;
+    manualPhotosInput = input;
+
+    const btn = el("button", "btn btn--ghost btn--sm", "Завантажити фото");
+    btn.type = "button";
+    btn.id = "manualPhotosBtn";
+    btn.addEventListener("click", () => input.click());
+
+    input.addEventListener("change", () => {
+      const files = [...(input.files || [])].slice(0, 14);
+      if (!files.length) return;
+      const token = ++scanToken;
+      revokeObjectUrls();
+      const urls = files.map((f) => {
+        const u = URL.createObjectURL(f);
+        objectUrls.push(u);
+        return u;
+      });
+      renderGallery(urls, token, true);
+      setStatus(`Завантажено фото вручну: ${files.length} шт.`);
+      input.value = "";
+    });
+
+    wrap.append(input, btn);
+    els.lotGallery.append(wrap);
+  }
+
   function initStaticUi() {
     const nowYear = new Date().getFullYear();
     if (els.stateSelect) {
@@ -291,6 +350,7 @@
 
     document.querySelectorAll(".js-insurance").forEach((n) => (n.textContent = String(CFG.insurance)));
     document.querySelectorAll(".js-year").forEach((n) => (n.textContent = String(nowYear)));
+    setupManualPhotoUpload();
   }
 
   function recalculate() {
@@ -537,6 +597,25 @@
     }
   }
 
+  async function fetchLotMedia(lot, vin, title) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 9000);
+    try {
+      const qs = new URLSearchParams({
+        lot: String(lot || ""),
+        vin: String(vin || ""),
+        q: String(title || ""),
+      });
+      const r = await fetch(`${LOT_MEDIA_API_URL}?${qs.toString()}`, { signal: ctrl.signal });
+      if (!r.ok) return null;
+      return await r.json();
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(t);
+    }
+  }
+
   async function decodeVin(vin) {
     const clean = (vin || "").trim().toUpperCase();
     if (!isVin(clean)) return null;
@@ -664,7 +743,23 @@
         applyLot(data, false, token);
       }
 
-      const rawVin = String(data.vin || (els.vinInput?.value || "")).trim().toUpperCase();
+      let rawVin = String(data.vin || (els.vinInput?.value || "")).trim().toUpperCase();
+      if ((!isVin(rawVin) || !Array.isArray(data.images) || !data.images.length) && LOT_MEDIA_API_URL) {
+        const media = await fetchLotMedia(data.lot_number, rawVin, data.title);
+        if (token !== scanToken) return;
+        if (media) {
+          if (!isVin(rawVin) && isVin(media.vin)) {
+            rawVin = String(media.vin).toUpperCase();
+            data.vin = rawVin;
+          }
+          if ((!Array.isArray(data.images) || !data.images.length) && Array.isArray(media.images) && media.images.length) {
+            data.images = media.images;
+            data.image_url = media.images[0];
+          }
+          applyLot(data, false, token);
+        }
+      }
+
       const vin = isVin(rawVin) ? rawVin : "";
       let decoded = null;
       if (vin) {
