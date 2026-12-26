@@ -539,7 +539,7 @@
       return null;
     }
     const ctrl = new AbortController();
-    const hardTimeout = setTimeout(() => ctrl.abort(), 28000);
+    const hardTimeout = setTimeout(() => ctrl.abort(), 40000);
     const slowHint = setTimeout(() => setStatus("Сервер прокидається на Render — зачекайте кілька секунд…"), 2500);
     try {
       const resp = await fetch(SCAN_API_URL, {
