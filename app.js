@@ -47,8 +47,6 @@
   let lastBreakdown = [];
   let scanToken = 0;
   let hasRenderedPhotos = false;
-  let manualPhotosInput = null;
-  let objectUrls = [];
   const known = { volume: false, fuel: false, year: false };
 
   function num(input, fallback = 0) {
@@ -102,9 +100,22 @@
     }
   }
 
+  function isVin(s) {
+    return /^[A-HJ-NPR-Z0-9]{17}$/i.test((s || "").trim());
+  }
+
+  function normalizeVolume(v) {
+    const n = parseNumber(v);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return n > 20 ? Math.round(n / 100) / 10 : n;
+  }
+
   function normalizeLotPayload(raw) {
     if (!raw || typeof raw !== "object") return {};
-    const src = raw.lot || raw.data || raw.info || raw;
+    const info = raw.info && typeof raw.info === "object" ? raw.info : null;
+    const shipping = raw.shipping && typeof raw.shipping === "object" ? raw.shipping : null;
+    const src = info || raw.lot || raw.data || raw.result || raw;
+
     const images = Array.isArray(raw.images)
       ? raw.images
       : Array.isArray(src.images)
@@ -116,28 +127,56 @@
             : [];
 
     const bidCandidate = parseNumber(
-      raw.bid ?? src.bid ?? raw.price ?? src.current_bid ?? raw.high_bid ?? raw.buy_it_now
+      src.finalBid ?? src.price ?? raw.bid ?? src.bid ?? raw.price ?? src.current_bid ?? src.high_bid ?? src.buy_it_now
     );
 
+    const rawVin = String(src.vin || raw.vin || src.vin_code || "").trim().toUpperCase();
+    const cleanVin = isVin(rawVin) ? rawVin : "";
+
+    const shippingCost = shipping ? parseNumber(shipping.cost ?? shipping.delivery_cost) : 0;
+    const port = shipping?.port ? String(shipping.port).trim() : "";
+
+    const details = Array.isArray(src.details) ? [...src.details] : Array.isArray(raw.details) ? [...raw.details] : [];
+    const extraPairs = [
+      ["Лот / Stock", src.lotNumber || src.lot_number || raw.lot_number],
+      ["Статус продажу", src.saleStatusLabel || src.saleStatus],
+      ["Порт доставки", port],
+      ["Сублот", src.sublot === true ? "YES" : src.sublot === false ? "NO" : ""],
+      ["Тип документа", src.title || src.titleType || src.doc_type],
+      ["Пошкодження", src.damagePrimary],
+      ["Пробіг", src.odometer],
+      ["КПП", src.transmission],
+      ["Привід", src.driveType],
+      ["Колір", src.color],
+      ["Локація", [src.locationCity, src.locationState].filter(Boolean).join(", ") || src.location],
+    ];
+    const existingLabels = new Set(details.map((d) => String(d?.label || "").toLowerCase()));
+    extraPairs.forEach(([label, value]) => {
+      if (value !== undefined && value !== null && String(value).trim() !== "" && !existingLabels.has(label.toLowerCase())) {
+        details.push({ label, value: String(value).trim() });
+      }
+    });
+
     return {
-      lot_number: src.lot_number || raw.lot_number || src.lotId || "",
-      title: src.title || raw.title || [src.year, src.make, src.model, src.trim].filter(Boolean).join(" ").trim(),
-      vin: String(src.vin || raw.vin || src.vin_code || "").trim().toUpperCase(),
+      lot_number: src.lotNumber || src.lot_number || raw.lot_number || src.lotId || "",
+      title: src.title_full || raw.title || [src.year, src.make, src.model, src.trim].filter(Boolean).join(" ").trim(),
+      vin: cleanVin,
       year: parseInt(src.year || raw.year || src.model_year, 10) || null,
       bid: bidCandidate > 0 ? bidCandidate : 0,
-      engine: normalizeEngine(src.engine || raw.engine, src.fuel || src.fuel_type || raw.fuel_type),
-      volume: src.volume ?? raw.volume ?? src.engine_volume ?? src.displacement ?? "",
+      engine: normalizeEngine(src.engine || raw.engine, src.fuelType || src.fuel || src.fuel_type || raw.fuel_type),
+      volume: src.engineVolume ?? src.volume ?? raw.volume ?? src.engine_volume ?? src.displacement ?? "",
       state: normalizeStateCode(
-        src.state || raw.state || src.state_code || src.location_state,
+        src.locationState || src.state || raw.state || src.state_code || src.location_state,
         src.location || raw.location || src.yard || src.city
       ),
+      delivery_cost: shippingCost > 0 ? shippingCost : 0,
       images,
-      image_url: src.image_url || raw.image_url || images[0] || "",
-      details: Array.isArray(src.details) ? src.details : Array.isArray(raw.details) ? raw.details : [],
-      primary_damage: src.primary_damage || raw.primary_damage || "",
-      secondary_damage: src.secondary_damage || raw.secondary_damage || "",
+      image_url: src.imageUrl || src.image_url || raw.image_url || images[0] || "",
+      details,
+      primary_damage: src.damagePrimary || src.primary_damage || raw.primary_damage || "",
+      secondary_damage: src.damageSecondary || src.secondary_damage || raw.secondary_damage || "",
       seller_type: src.seller_type || raw.seller_type || "",
-      doc_type: src.doc_type || raw.doc_type || src.cert || "",
+      doc_type: src.titleType || src.doc_type || src.cert || "",
       found_in_archive: Boolean(raw.found_in_archive ?? src.found_in_archive),
     };
   }
@@ -153,27 +192,15 @@
     els.scanStatus.style.color = isError ? "#b91c1c" : "";
   }
 
-  function isVin(s) {
-    return /^[A-HJ-NPR-Z0-9]{17}$/i.test((s || "").trim());
-  }
-
-  function normalizeVolume(v) {
-    const n = parseNumber(v);
-    if (!Number.isFinite(n) || n <= 0) return 0;
-    return n > 20 ? Math.round(n / 100) / 10 : n;
-  }
-
   function isValidUrl(u) {
-    return typeof u === "string" && /^(https?:\/\/|blob:)/i.test(u.trim());
+    return typeof u === "string" && /^https?:\/\//i.test(u.trim());
   }
 
   function isLikelyJunkImage(url) {
-    if (/^blob:/i.test(url)) return false;
     return /(bbb|accredited|business|logo|icon|sprite|badge|banner|avatar|favicon|watermark|placeholder|chromedata)/i.test(url);
   }
 
   function toProxiedUrl(url) {
-    if (/^blob:/i.test(url)) return url;
     return `${PROXY_IMG_URL}?url=${encodeURIComponent(url.trim())}`;
   }
 
@@ -182,13 +209,6 @@
     if (cls) node.className = cls;
     if (text !== undefined) node.textContent = text;
     return node;
-  }
-
-  function revokeObjectUrls() {
-    objectUrls.forEach((u) => {
-      try { URL.revokeObjectURL(u); } catch {}
-    });
-    objectUrls = [];
   }
 
   function resetMainPhoto() {
@@ -201,10 +221,6 @@
     const clean = url.trim();
     if (isLikelyJunkImage(clean)) {
       onReady("");
-      return;
-    }
-    if (/^blob:/i.test(clean)) {
-      onReady(clean);
       return;
     }
     const tryUrl = (candidate, allowProxy) => {
@@ -244,10 +260,9 @@
     els.lotPhotoBox.append(img);
   }
 
-  function renderGallery(images, token = scanToken, keepLocalUrls = false) {
+  function renderGallery(images, token = scanToken) {
     const unique = [...new Set((images || []).filter((u) => isValidUrl(u) && !isLikelyJunkImage(u)))].slice(0, 14);
     if (!els.lotThumbs) return;
-    if (!keepLocalUrls) revokeObjectUrls();
     els.lotThumbs.replaceChildren();
     els.lotThumbs.hidden = true;
     resetMainPhoto();
@@ -284,46 +299,6 @@
     });
   }
 
-  function setupManualPhotoUpload() {
-    if (!els.lotGallery || document.getElementById("manualPhotosBtn")) return;
-    const wrap = el("div", "manual-photos-bar");
-    wrap.style.marginTop = "8px";
-    wrap.style.display = "flex";
-    wrap.style.gap = "8px";
-    wrap.style.alignItems = "center";
-
-    const input = document.createElement("input");
-    input.type = "file";
-    input.id = "manualPhotosInput";
-    input.accept = "image/*";
-    input.multiple = true;
-    input.hidden = true;
-    manualPhotosInput = input;
-
-    const btn = el("button", "btn btn--ghost btn--sm", "Завантажити фото");
-    btn.type = "button";
-    btn.id = "manualPhotosBtn";
-    btn.addEventListener("click", () => input.click());
-
-    input.addEventListener("change", () => {
-      const files = [...(input.files || [])].slice(0, 14);
-      if (!files.length) return;
-      const token = ++scanToken;
-      revokeObjectUrls();
-      const urls = files.map((f) => {
-        const u = URL.createObjectURL(f);
-        objectUrls.push(u);
-        return u;
-      });
-      renderGallery(urls, token, true);
-      setStatus(`Завантажено фото вручну: ${files.length} шт.`);
-      input.value = "";
-    });
-
-    wrap.append(input, btn);
-    els.lotGallery.append(wrap);
-  }
-
   function initStaticUi() {
     const nowYear = new Date().getFullYear();
     if (els.stateSelect) {
@@ -350,7 +325,6 @@
 
     document.querySelectorAll(".js-insurance").forEach((n) => (n.textContent = String(CFG.insurance)));
     document.querySelectorAll(".js-year").forEach((n) => (n.textContent = String(nowYear)));
-    setupManualPhotoUpload();
   }
 
   function recalculate() {
@@ -541,6 +515,10 @@
     if (d.state && STATE_MAP[d.state] && els.stateSelect) {
       els.stateSelect.value = d.state;
       manualDelivery = false;
+    }
+    if (d.delivery_cost > 0 && els.deliveryKlaipedaInput && !manualDelivery) {
+      els.deliveryKlaipedaInput.value = d.delivery_cost;
+      manualDelivery = true;
     }
     if (Array.isArray(d.images) && d.images.length) renderGallery(d.images, token);
     else if (d.image_url) renderGallery([d.image_url], token);
@@ -744,14 +722,11 @@
       }
 
       let rawVin = String(data.vin || (els.vinInput?.value || "")).trim().toUpperCase();
-      if ((!isVin(rawVin) || !Array.isArray(data.images) || !data.images.length) && LOT_MEDIA_API_URL) {
+      if (!isVin(rawVin)) rawVin = "";
+      if ((!rawVin || !Array.isArray(data.images) || !data.images.length) && LOT_MEDIA_API_URL) {
         const media = await fetchLotMedia(data.lot_number, rawVin, data.title);
         if (token !== scanToken) return;
         if (media) {
-          if (!isVin(rawVin) && isVin(media.vin)) {
-            rawVin = String(media.vin).toUpperCase();
-            data.vin = rawVin;
-          }
           if ((!Array.isArray(data.images) || !data.images.length) && Array.isArray(media.images) && media.images.length) {
             data.images = media.images;
             data.image_url = media.images[0];
@@ -760,7 +735,7 @@
         }
       }
 
-      const vin = isVin(rawVin) ? rawVin : "";
+      const vin = rawVin;
       let decoded = null;
       if (vin) {
         decoded = await decodeVin(vin);
@@ -772,9 +747,7 @@
           notes.push("VIN не розпізнано в базі NHTSA.");
         }
       } else if (input.kind === "url") {
-        const vinHint = rawVin.includes("*")
-          ? "Аукціон приховав частину VIN — введіть повний 17-значний код вручну."
-          : "VIN не отримано — введіть його вручну для розшифровки.";
+        const vinHint = "VIN не отримано — введіть його вручну для розшифровки.";
         if (!notes.some((n) => n.includes("VIN"))) {
           notes.push(vinHint);
         }
