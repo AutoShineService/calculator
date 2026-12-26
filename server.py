@@ -81,11 +81,11 @@ BLOCKED_IMAGE_HOSTS = (
     "fandom.com", "wikia.com", "bbb.org", "imdb.com", "gettyimages.com", "shutterstock.com",
 )
 AUCTION_IMAGE_HINTS = re.compile(
-    r"(iaai|copart|vis\.|cs\.|bid\.cars|stat\.vin|poctra|autoastat|auction|vehicle|lot|car|img|photo|image)",
+    r"(iaai|copart|vis\.|cs\.|bid\.cars|stat\.vin|poctra|autoastat|iaai24)",
     re.I,
 )
 VIN_RE = re.compile(r"^[A-HJ-NPR-Z0-9]{17}$", re.I)
-VIN_IN_TEXT_RE = re.compile(r"\b[A-HJ-NPR-Z0-9]{17}\b")
+VIN_IN_TEXT_RE = re.compile(r"(?<![A-Z0-9])[A-HJ-NPR-Z0-9]{17}(?![A-Z0-9])")
 MASKED_VIN_RE = re.compile(r"\b[A-HJ-NPR-Z0-9]{4,14}\*{2,10}[A-HJ-NPR-Z0-9*]*\b")
 DOC_PATTERNS = re.compile(
     r"\b(clean\s+title|salvage\s+title|salvage|non-?repairable|certificate\s+of\s+destruction|destruction|bill\s+of\s+sale|parts\s+only|junk|rebuilt|flood|lien)\b",
@@ -379,7 +379,9 @@ def _extract_vin_from_text(text: str) -> tuple[str, str]:
     cleaned = re.sub(r"[^A-Za-z0-9*]", " ", text.upper())
     m_full = VIN_IN_TEXT_RE.search(cleaned)
     if m_full:
-        return m_full.group(0), ""
+        cand = m_full.group(0)
+        if VIN_RE.fullmatch(cand):
+            return cand, ""
     m_mask = MASKED_VIN_RE.search(cleaned)
     if m_mask:
         return "", m_mask.group(0)
@@ -893,7 +895,7 @@ async def _fetch_iaai_archive_snippets(client: httpx.AsyncClient, lot_number: st
         return None
 
     vin_m = VIN_IN_TEXT_RE.search(combined_text.upper())
-    vin = vin_m.group(0) if vin_m else ""
+    vin = vin_m.group(0) if vin_m and VIN_RE.fullmatch(vin_m.group(0)) else ""
     state = _extract_state_from_text(combined_text)
     doc_type = _extract_doc_from_text(combined_text)
     if not any([vin, doc_type]):
@@ -1113,57 +1115,42 @@ async def _fetch_fallback_lot_media(
     query_hint: str,
     deadline: float,
 ) -> dict[str, Any]:
-    """Резервний збір фото і VIN з публічних архівів/видачі по лоту або VIN."""
-    found_vin = vin if VIN_RE.fullmatch(vin or "") else ""
+    """Резервний збір фото тільки за валідним VIN або номером лоту з аукціонних доменів."""
+    found_vin = vin.upper() if VIN_RE.fullmatch(vin or "") else ""
     images: list[str] = []
 
     queries = []
     if found_vin:
-        queries.append(f'"{found_vin}" (copart OR iaai OR auction OR photo)')
+        queries.append(f'"{found_vin}" (copart OR iaai)')
     if lot_number:
-        queries.append(f'"{lot_number}" (copart OR iaai) (img OR photo OR jpg)')
-    if query_hint:
-        queries.append(f'{query_hint} (copart OR iaai) {lot_number or found_vin}'.strip())
+        queries.append(f'"{lot_number}" (copart OR iaai)')
 
     for q in queries[:2]:
         if time.monotonic() >= deadline - 1.5:
             break
-        for engine_url in (
-            f"https://www.bing.com/images/async?q={quote(q)}&first=1&count=20",
-            f"https://html.duckduckgo.com/html/?q={quote(q)}",
-        ):
-            rem = deadline - time.monotonic()
-            if rem < 1.5:
-                break
-            try:
-                r = await client.get(
-                    engine_url,
-                    headers={"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9"},
-                    timeout=min(4.0, rem),
-                )
-                if r.status_code != 200 or not r.text:
+        engine_url = f"https://www.bing.com/images/async?q={quote(q)}&first=1&count=20"
+        rem = deadline - time.monotonic()
+        if rem < 1.5:
+            break
+        try:
+            r = await client.get(
+                engine_url,
+                headers={"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9"},
+                timeout=min(4.0, rem),
+            )
+            if r.status_code != 200 or not r.text:
+                continue
+            for m in re.finditer(r"murl&quot;:&quot;(https?://[^&]+?)&quot;", r.text, re.I):
+                cand = _normalize_photo_candidate(m.group(1), "https://www.iaai.com/")
+                if not cand or not AUCTION_IMAGE_HINTS.search(cand):
                     continue
-                if not found_vin:
-                    m_vin = VIN_IN_TEXT_RE.search(r.text.upper())
-                    if m_vin:
-                        found_vin = m_vin.group(0)
-                for m in re.finditer(r"(?:murl|src|data-src)=[&quot;\"']?(https?://[^&quot;\"'\s<>]+)", r.text, re.I):
-                    cand = _normalize_photo_candidate(m.group(1), "https://www.iaai.com/")
-                    if not cand:
-                        continue
-                    if not AUCTION_IMAGE_HINTS.search(cand):
-                        continue
-                    hd = _best_image_url(cand)
-                    if hd not in images:
-                        images.append(hd)
-                    if len(images) >= 10:
-                        break
+                hd = _best_image_url(cand)
+                if hd not in images:
+                    images.append(hd)
                 if len(images) >= 10:
                     break
-            except httpx.HTTPError:
-                continue
-        if len(images) >= 10:
-            break
+        except httpx.HTTPError:
+            continue
 
     return {"vin": found_vin, "images": images[:10]}
 
@@ -1215,12 +1202,14 @@ async def health() -> dict[str, str]:
 @app.get("/api/lot-media")
 async def lot_media(lot: str = "", vin: str = "", q: str = "") -> dict[str, Any]:
     clean_vin = (vin or "").strip().upper()
-    if clean_vin and not VIN_RE.fullmatch(clean_vin):
+    if not VIN_RE.fullmatch(clean_vin):
         clean_vin = ""
+    if not lot.strip() and not clean_vin:
+        return {"lot": lot.strip(), "vin": "", "images": []}
     deadline = time.monotonic() + 8.0
     async with _client(total_timeout=8.5) as client:
         media = await _fetch_fallback_lot_media(client, lot.strip(), clean_vin, q.strip(), deadline)
-    return {"lot": lot.strip(), "vin": media["vin"], "images": media["images"]}
+    return {"lot": lot.strip(), "vin": clean_vin, "images": media["images"]}
 
 
 @app.get("/api/proxy-image")
@@ -1320,8 +1309,10 @@ async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
                         reason = ""
 
                 cur_vin = str((fetched or {}).get("vin") or "").strip().upper()
+                if not VIN_RE.fullmatch(cur_vin):
+                    cur_vin = ""
                 cur_imgs = list((fetched or {}).get("images") or [])
-                if (not VIN_RE.fullmatch(cur_vin) or not cur_imgs) and time.monotonic() < deadline - 2.5:
+                if fetched and cur_vin and not cur_imgs and time.monotonic() < deadline - 2.5:
                     fallback = await _fetch_fallback_lot_media(
                         client,
                         base["lot_number"],
@@ -1329,27 +1320,13 @@ async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
                         str((fetched or {}).get("title") or base["title"] or ""),
                         deadline,
                     )
-                    if not fetched and (fallback["vin"] or fallback["images"]):
-                        fetched = {
-                            "auction": base["auction"],
-                            "lot_number": base["lot_number"],
-                            "title": base["title"] or f"{base['auction']} #{base['lot_number']}",
-                            "vin": fallback["vin"],
-                            "images": fallback["images"],
-                            "image_url": fallback["images"][0] if fallback["images"] else "",
-                            "found_in_archive": True,
-                        }
-                        reason = ""
-                    elif fetched:
-                        if not VIN_RE.fullmatch(cur_vin) and fallback["vin"]:
-                            fetched["vin"] = fallback["vin"]
-                        if not cur_imgs and fallback["images"]:
-                            fetched["images"] = fallback["images"]
-                            fetched["image_url"] = fallback["images"][0]
+                    if fallback["images"]:
+                        fetched["images"] = fallback["images"]
+                        fetched["image_url"] = fallback["images"][0]
 
-                if fetched and VIN_RE.fullmatch(str(fetched.get("vin") or "").upper()):
+                if fetched and cur_vin:
                     if not fetched.get("make") or not fetched.get("model") or not fetched.get("volume"):
-                        vin_info = await _decode_vin_nhtsa(client, str(fetched["vin"]))
+                        vin_info = await _decode_vin_nhtsa(client, cur_vin)
                         for k in ("year", "make", "model", "fuel_raw", "engine", "volume"):
                             if not fetched.get(k) and vin_info.get(k):
                                 fetched[k] = vin_info[k]
@@ -1363,8 +1340,10 @@ async def scan_lot(payload: ScanRequest) -> dict[str, Any]:
             for k, v in fetched.items():
                 if v not in ("", None, [], 0):
                     result[k] = v
+            if not VIN_RE.fullmatch(str(result.get("vin") or "").upper()):
+                result["vin"] = ""
             result["parsed_ok"] = bool(
-                fetched.get("vin")
+                result.get("vin")
                 or fetched.get("bid")
                 or fetched.get("acv")
                 or fetched.get("images")
