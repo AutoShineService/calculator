@@ -217,86 +217,66 @@
     hasRenderedPhotos = false;
   }
 
-  function resolveWorkingImage(url, onReady) {
-    const clean = url.trim();
-    if (isLikelyJunkImage(clean)) {
-      onReady("");
-      return;
-    }
-    const tryUrl = (candidate, allowProxy) => {
-      const tester = new Image();
-      tester.referrerPolicy = "no-referrer";
-      tester.onload = () => {
-        if (tester.naturalWidth >= 120 && tester.naturalHeight >= 80) {
-          onReady(candidate);
-        } else if (allowProxy) {
-          tryUrl(toProxiedUrl(clean), false);
-        } else {
-          onReady("");
-        }
-      };
-      tester.onerror = () => {
-        if (allowProxy) {
-          tryUrl(toProxiedUrl(clean), false);
-        } else {
-          onReady("");
-        }
-      };
-      tester.src = candidate;
-    };
-    tryUrl(clean, true);
-  }
-
-  function setMainDisplaySrc(workingSrc, token) {
-    if (token !== scanToken || !workingSrc || !els.lotPhotoBox) return;
-    els.lotPhotoBox.querySelectorAll("img").forEach((n) => n.remove());
-    const img = document.createElement("img");
-    img.className = "lot-main-img";
-    img.alt = "Фото авто";
-    img.referrerPolicy = "no-referrer";
-    img.src = workingSrc;
-    if (els.lotPhotoPlaceholder) els.lotPhotoPlaceholder.hidden = true;
-    hasRenderedPhotos = true;
-    els.lotPhotoBox.append(img);
-  }
-
   function renderGallery(images, token = scanToken) {
     const unique = [...new Set((images || []).filter((u) => isValidUrl(u) && !isLikelyJunkImage(u)))].slice(0, 14);
-    if (!els.lotThumbs) return;
+    if (!els.lotThumbs || !els.lotPhotoBox) return;
     els.lotThumbs.replaceChildren();
     els.lotThumbs.hidden = true;
     resetMainPhoto();
 
     if (!unique.length) return;
 
-    let mainAssigned = false;
-    const loadedEntries = [];
-
-    unique.forEach((rawUrl) => {
-      resolveWorkingImage(rawUrl, (workingSrc) => {
-        if (token !== scanToken || !workingSrc) return;
-        const idx = loadedEntries.length;
-        loadedEntries.push(workingSrc);
-
-        const thumb = document.createElement("img");
-        thumb.alt = `Фото ${idx + 1}`;
-        thumb.referrerPolicy = "no-referrer";
-        thumb.src = workingSrc;
-        if (!mainAssigned) {
-          mainAssigned = true;
-          thumb.classList.add("is-selected");
-          setMainDisplaySrc(workingSrc, token);
-        }
-        thumb.addEventListener("click", () => {
-          if (token !== scanToken) return;
-          [...els.lotThumbs.children].forEach((n) => n.classList.remove("is-selected"));
-          thumb.classList.add("is-selected");
-          setMainDisplaySrc(workingSrc, token);
-        });
-        els.lotThumbs.append(thumb);
-        els.lotThumbs.hidden = els.lotThumbs.children.length === 0;
-      });
+    const firstRaw = unique[0].trim();
+    const mainImg = document.createElement("img");
+    mainImg.className = "lot-main-img";
+    mainImg.alt = "Фото авто";
+    mainImg.referrerPolicy = "no-referrer";
+    mainImg.src = firstRaw;
+    mainImg.addEventListener("error", () => {
+      if (token !== scanToken) return;
+      if (!mainImg.dataset.proxied) {
+        mainImg.dataset.proxied = "1";
+        mainImg.src = toProxiedUrl(firstRaw);
+      } else {
+        resetMainPhoto();
+      }
     });
+    if (els.lotPhotoPlaceholder) els.lotPhotoPlaceholder.hidden = true;
+    hasRenderedPhotos = true;
+    els.lotPhotoBox.append(mainImg);
+
+    let thumbCount = 0;
+    unique.forEach((rawUrl, idx) => {
+      const clean = rawUrl.trim();
+      const thumb = document.createElement("img");
+      thumb.alt = `Фото ${idx + 1}`;
+      thumb.referrerPolicy = "no-referrer";
+      thumb.src = clean;
+      if (idx === 0) thumb.classList.add("is-selected");
+
+      thumb.addEventListener("error", () => {
+        if (!thumb.dataset.proxied) {
+          thumb.dataset.proxied = "1";
+          thumb.src = toProxiedUrl(clean);
+        } else {
+          thumb.remove();
+          els.lotThumbs.hidden = els.lotThumbs.children.length === 0;
+        }
+      });
+
+      thumb.addEventListener("click", () => {
+        if (token !== scanToken) return;
+        [...els.lotThumbs.children].forEach((n) => n.classList.remove("is-selected"));
+        thumb.classList.add("is-selected");
+        mainImg.dataset.proxied = thumb.dataset.proxied || "";
+        mainImg.src = thumb.currentSrc || thumb.src;
+        if (els.lotPhotoPlaceholder) els.lotPhotoPlaceholder.hidden = true;
+      });
+
+      els.lotThumbs.append(thumb);
+      thumbCount += 1;
+    });
+    els.lotThumbs.hidden = thumbCount === 0;
   }
 
   function initStaticUi() {
